@@ -1,10 +1,12 @@
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  ArrowDownCircle, ArrowUpCircle, Landmark, Lock, MessageSquare, Pencil, Plus, Search, Trash2, Wallet, X,
+  ArrowDownCircle, ArrowUpCircle, EyeOff, Flag, Landmark, Lock, MessageSquare, Pencil, Plus, RotateCcw, Search, Trash2, Wallet, X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Switch } from '@/components/ui/switch';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -16,8 +18,8 @@ import { StatCard } from '@/components/shared/StatCard';
 import { useConfirm } from '@/components/shared/ConfirmDialog';
 import { useToast } from '@/hooks/use-toast';
 import {
-  actualizarCobro, createComentarioCaja, createMovimientoCaja, deleteComentarioCaja, deleteMovimientoCaja, getLibroCaja,
-  updateMovimientoCaja,
+  actualizarCobro, createComentarioCaja, createMovimientoCaja, deleteComentarioCaja, deleteMovimientoCaja, descartarLineasCaja,
+  getLibroCaja, restaurarLineasCaja, setInicioLibroCaja, updateMovimientoCaja,
 } from '@/services/api';
 import { MEDIOS_PAGO } from '@/lib/cierre';
 import { cn, decimalATexto, formatCLP, formatFecha, hoyISO, parseDecimal, type RangoFecha } from '@/lib/utils';
@@ -45,6 +47,8 @@ interface Linea {
   receptor?: string;
   automatico?: boolean;
   comentarios: Comentario[];
+  descartado: boolean;
+  descarte?: { motivo: string; usuario: string; creado: string };
 }
 
 interface Libro {
@@ -55,6 +59,8 @@ interface Libro {
   movimientos: Linea[];
   categorias: { value: string; label: string }[];
   cierre: Cierre | null;
+  descartados: number;
+  inicio: string | null;
 }
 
 const ETIQUETA_ORIGEN: Record<Origen, string> = { pedido: 'Pedido', factura: 'Factura', manual: 'Manual' };
@@ -78,10 +84,17 @@ export function LibroCaja({ rango }: { rango: RangoFecha }) {
   const [nuevo, setNuevo] = useState('');
   const [confirmando, setConfirmando] = useState<Linea | null>(null);
   const [formCobro, setFormCobro] = useState({ fecha: '', medio: 'transferencia', receptor: 'vendedor' });
+  const [verDescartados, setVerDescartados] = useState(false);
+  const [seleccion, setSeleccion] = useState<Set<string>>(new Set());
+  const [descartando, setDescartando] = useState<string[] | null>(null);
+  const [motivo, setMotivo] = useState('');
+  const [editInicio, setEditInicio] = useState<string | null>(null);
 
   const q = useQuery({
-    queryKey: ['libro-caja', rango.desde, rango.hasta, receptor],
-    queryFn: async () => (await getLibroCaja({ desde: rango.desde, hasta: rango.hasta, receptor })).data as Libro,
+    queryKey: ['libro-caja', rango.desde, rango.hasta, receptor, verDescartados],
+    queryFn: async () => (await getLibroCaja({
+      desde: rango.desde, hasta: rango.hasta, receptor, ...(verDescartados ? { descartados: '1' } : {}),
+    })).data as Libro,
   });
   const libro = q.data;
   const categorias = useMemo(() => libro?.categorias ?? [], [libro]);
@@ -90,7 +103,7 @@ export function LibroCaja({ rango }: { rango: RangoFecha }) {
   const hayFiltros = JSON.stringify(filtros) !== JSON.stringify(FILTROS_VACIOS);
 
   const todas = useMemo(() => libro?.movimientos ?? [], [libro]);
-  const porConfirmar = todas.filter((l) => l.automatico).length;
+  const porConfirmar = todas.filter((l) => l.automatico && !l.descartado).length;
   const lineas = useMemo(() => {
     const texto = normalizar(filtros.texto.trim());
     const digitos = filtros.texto.replace(/[^\d]/g, '');
@@ -111,8 +124,12 @@ export function LibroCaja({ rango }: { rango: RangoFecha }) {
       return digitos.length >= 3 && String(Math.round(l.entrada || l.salida)).includes(digitos);
     });
   }, [todas, filtros, categorias]);
-  const sumaEntradas = lineas.reduce((t, l) => t + l.entrada, 0);
-  const sumaSalidas = lineas.reduce((t, l) => t + l.salida, 0);
+  const contables = lineas.filter((l) => !l.descartado);
+  const sumaEntradas = contables.reduce((t, l) => t + l.entrada, 0);
+  const sumaSalidas = contables.reduce((t, l) => t + l.salida, 0);
+  const porClave = useMemo(() => new Map(todas.map((l) => [l.clave, l])), [todas]);
+  const seleccionadas = [...seleccion].map((c) => porClave.get(c)).filter((l): l is Linea => !!l);
+  const todasVisiblesMarcadas = lineas.length > 0 && lineas.every((l) => seleccion.has(l.clave));
 
   const refrescar = () => queryClient.invalidateQueries({ queryKey: ['libro-caja'] });
   const errorToast = (e: unknown, defecto: string) => {
@@ -182,6 +199,51 @@ export function LibroCaja({ rango }: { rango: RangoFecha }) {
     }
   };
 
+  const alternar = (clave: string) => setSeleccion((s) => {
+    const n = new Set(s);
+    if (n.has(clave)) n.delete(clave);
+    else n.add(clave);
+    return n;
+  });
+  const marcarVisibles = () => setSeleccion(todasVisiblesMarcadas ? new Set() : new Set(lineas.map((l) => l.clave)));
+
+  const descartar = async () => {
+    if (!descartando) return;
+    setGuardando(true);
+    try {
+      await descartarLineasCaja(descartando, motivo.trim());
+      toast({ title: descartando.length === 1 ? 'Movimiento descartado' : `${descartando.length} movimientos descartados` });
+      setSeleccion(new Set());
+      setDescartando(null);
+      refrescar();
+    } catch (e) {
+      errorToast(e, 'No se pudo descartar');
+    } finally {
+      setGuardando(false);
+    }
+  };
+  const restaurar = async (claves: string[]) => {
+    try {
+      await restaurarLineasCaja(claves);
+      setSeleccion(new Set());
+      refrescar();
+    } catch (e) {
+      errorToast(e, 'No se pudo restaurar');
+    }
+  };
+  const guardarInicio = async (fecha: string | null) => {
+    setGuardando(true);
+    try {
+      await setInicioLibroCaja(fecha);
+      setEditInicio(null);
+      refrescar();
+    } catch (e) {
+      errorToast(e, 'No se pudo guardar el punto de partida');
+    } finally {
+      setGuardando(false);
+    }
+  };
+
   if (q.isLoading) return <LoadingSpinner />;
   if (!libro) return <p className="p-6 text-center text-sm text-muted-foreground">No se pudo cargar el libro de caja.</p>;
 
@@ -203,6 +265,25 @@ export function LibroCaja({ rango }: { rango: RangoFecha }) {
       </div>
 
       <CierreCajaPanel receptor={receptor} ultimo={libro.cierre} />
+
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-card px-4 py-3 text-sm">
+        <div className="flex min-w-0 items-start gap-3">
+          <Flag className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+          {libro.inicio ? (
+            <p>
+              <span className="font-medium">El libro parte el {formatFecha(libro.inicio)}.</span>{' '}
+              <span className="text-muted-foreground">Lo anterior no se considera.</span>
+            </p>
+          ) : (
+            <p className="text-muted-foreground">
+              El libro considera todo el historial. Define un punto de partida para ignorar lo anterior.
+            </p>
+          )}
+        </div>
+        <Button variant="ghost" size="sm" onClick={() => setEditInicio(libro.inicio ?? hoyISO())}>
+          {libro.inicio ? 'Cambiar' : 'Definir punto de partida'}
+        </Button>
+      </div>
 
       {porConfirmar > 0 && filtros.estado !== 'por_confirmar' && (
         <button
@@ -277,6 +358,10 @@ export function LibroCaja({ rango }: { rango: RangoFecha }) {
               {libro.cierre && <SelectItem value="abiertos">Después del cierre</SelectItem>}
             </SelectContent>
           </Select>
+          <label className="flex items-center gap-2 px-1 text-sm text-muted-foreground">
+            <Switch checked={verDescartados} onCheckedChange={setVerDescartados} />
+            Ver descartados{libro.descartados > 0 && ` (${libro.descartados})`}
+          </label>
           {hayFiltros && (
             <Button variant="ghost" size="sm" onClick={() => setFiltros(FILTROS_VACIOS)}>
               <X className="mr-1 h-3.5 w-3.5" /> Limpiar
@@ -291,9 +376,38 @@ export function LibroCaja({ rango }: { rango: RangoFecha }) {
         )}
       </div>
 
+      {seleccion.size > 0 && (
+        <div className="sticky top-2 z-10 flex flex-wrap items-center gap-2 rounded-xl border bg-card px-4 py-2 text-sm shadow-sm">
+          <span className="font-medium">{seleccion.size} seleccionado{seleccion.size === 1 ? '' : 's'}</span>
+          <div className="ml-auto flex flex-wrap gap-2">
+            {seleccionadas.some((l) => !l.descartado) && (
+              <Button size="sm" variant="outline" onClick={() => { setMotivo(''); setDescartando(seleccionadas.filter((l) => !l.descartado).map((l) => l.clave)); }}>
+                <EyeOff className="mr-1 h-4 w-4" /> Descartar
+              </Button>
+            )}
+            {seleccionadas.some((l) => l.descartado) && (
+              <Button size="sm" variant="outline" onClick={() => restaurar(seleccionadas.filter((l) => l.descartado).map((l) => l.clave))}>
+                <RotateCcw className="mr-1 h-4 w-4" /> Restaurar
+              </Button>
+            )}
+            <Button size="sm" variant="ghost" onClick={() => setSeleccion(new Set())}>Quitar selección</Button>
+          </div>
+        </div>
+      )}
+
       <div className="rounded-xl border bg-card">
+        {lineas.length > 0 && (
+          <label className="flex items-center gap-2 border-b px-4 py-2 text-xs text-muted-foreground xl:hidden">
+            <Checkbox checked={todasVisiblesMarcadas} onCheckedChange={marcarVisibles} aria-label="Seleccionar todos" />
+            Seleccionar todos
+          </label>
+        )}
         <div className="hidden grid-cols-[6rem_1fr_7rem_7rem_8rem_auto] gap-3 border-b px-4 py-2 text-xs font-medium text-muted-foreground xl:grid">
-          <span>Fecha</span><span>Descripción</span>
+          <span className="flex items-center gap-2">
+            <Checkbox checked={todasVisiblesMarcadas} onCheckedChange={marcarVisibles} aria-label="Seleccionar todos" />
+            Fecha
+          </span>
+          <span>Descripción</span>
           <span className="text-right">Entrada</span><span className="text-right">Salida</span>
           <span className="text-right">Saldo</span><span />
         </div>
@@ -304,23 +418,30 @@ export function LibroCaja({ rango }: { rango: RangoFecha }) {
         )}
         <div className="divide-y">
           {lineas.map((l) => (
-            <div key={l.clave}>
+            <div key={l.clave} className={cn(l.descartado && 'bg-muted/30')}>
               <div className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1 px-4 py-3 xl:grid-cols-[6rem_1fr_7rem_7rem_8rem_auto]">
                 <span className="flex items-center gap-1 text-xs text-muted-foreground tabular-nums xl:text-sm xl:text-foreground">
+                  <Checkbox checked={seleccion.has(l.clave)} onCheckedChange={() => alternar(l.clave)}
+                    aria-label={`Seleccionar ${l.descripcion}`} className="mr-1" />
                   {l.cerrado && <Lock className="h-3 w-3 text-muted-foreground" aria-label="Cerrado" />}
                   {formatFecha(l.fecha)}
                 </span>
-                <span className="row-span-2 text-right font-semibold tabular-nums xl:hidden">
+                <span className={cn('row-span-2 text-right font-semibold tabular-nums xl:hidden', l.descartado && 'opacity-50 line-through')}>
                   <span className={l.entrada > 0 ? 'text-green-600' : 'text-destructive'}>
                     {l.entrada > 0 ? '+' : '−'}{formatCLP(l.entrada || l.salida)}
                   </span>
-                  <span className="block text-[11px] font-normal text-muted-foreground">saldo {formatCLP(l.saldo)}</span>
+                  {!l.descartado && <span className="block text-[11px] font-normal text-muted-foreground">saldo {formatCLP(l.saldo)}</span>}
                 </span>
                 <div className="min-w-0 xl:col-start-2 xl:row-start-1">
-                  <p className="truncate text-sm font-medium">{l.descripcion}</p>
+                  <p className={cn('truncate text-sm font-medium', l.descartado && 'text-muted-foreground line-through')}>{l.descripcion}</p>
                   <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                     <Badge variant="secondary" className="text-[10px]">{ETIQUETA_ORIGEN[l.origen]}</Badge>
-                    {l.automatico && (
+                    {l.descartado && (
+                      <Badge variant="outline" className="text-[10px] text-muted-foreground" title={l.descarte?.usuario ? `Descartado por ${l.descarte.usuario}` : undefined}>
+                        descartado{l.descarte?.motivo && `: ${l.descarte.motivo}`}
+                      </Badge>
+                    )}
+                    {l.automatico && !l.descartado && (
                       <button type="button" onClick={() => abrirConfirmar(l)} title="Confirmar fecha y medio de pago">
                         <Badge variant="outline" className="border-amber-500 text-[10px] text-amber-600 hover:bg-amber-50">
                           por confirmar
@@ -334,23 +455,34 @@ export function LibroCaja({ rango }: { rango: RangoFecha }) {
                     {l.comentario && <span className="truncate text-xs text-muted-foreground">· {l.comentario}</span>}
                   </div>
                 </div>
-                <span className={cn('hidden text-right tabular-nums xl:block', l.entrada > 0 && 'font-medium text-green-600')}>
+                <span className={cn('hidden text-right tabular-nums xl:block', l.entrada > 0 && 'font-medium text-green-600', l.descartado && 'opacity-50 line-through')}>
                   {l.entrada > 0 ? formatCLP(l.entrada) : ''}
                 </span>
-                <span className={cn('hidden text-right tabular-nums xl:block', l.salida > 0 && 'font-medium text-destructive')}>
+                <span className={cn('hidden text-right tabular-nums xl:block', l.salida > 0 && 'font-medium text-destructive', l.descartado && 'opacity-50 line-through')}>
                   {l.salida > 0 ? formatCLP(l.salida) : ''}
                 </span>
                 <span className={cn('hidden text-right font-semibold tabular-nums xl:block', l.saldo < 0 && 'text-destructive')}>
-                  {formatCLP(l.saldo)}
+                  {l.descartado ? '' : formatCLP(l.saldo)}
                 </span>
                 <div className="col-span-2 flex justify-end xl:col-span-1">
+                  {l.descartado ? (
+                    <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Restaurar movimiento" title="Restaurar"
+                      onClick={() => restaurar([l.clave])}>
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    </Button>
+                  ) : (
+                    <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Descartar movimiento" title="Descartar"
+                      onClick={() => { setMotivo(''); setDescartando([l.clave]); }}>
+                      <EyeOff className="h-3.5 w-3.5" />
+                    </Button>
+                  )}
                   <Button variant="ghost" size="sm" className="h-8 gap-1 px-2 text-xs" aria-label="Comentarios"
                     aria-expanded={abierta === l.clave}
                     onClick={() => { setAbierta(abierta === l.clave ? null : l.clave); setNuevo(''); }}>
                     <MessageSquare className={cn('h-3.5 w-3.5', l.comentarios.length > 0 && 'text-primary')} />
                     {l.comentarios.length > 0 && l.comentarios.length}
                   </Button>
-                  {l.editable && (
+                  {l.editable && !l.descartado && (
                     <>
                       <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Editar movimiento"
                         onClick={() => abrir(l.entrada > 0 ? 'entrada' : 'salida', l)}>
@@ -495,6 +627,56 @@ export function LibroCaja({ rango }: { rango: RangoFecha }) {
           <DialogFooter>
             <Button variant="outline" onClick={() => setConfirmando(null)}>Cancelar</Button>
             <Button disabled={guardando || !formCobro.fecha} onClick={confirmarCobro}>Confirmar</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!descartando} onOpenChange={(o) => !o && setDescartando(null)}>
+        <DialogContent className="sm:max-w-[440px]">
+          <DialogHeader>
+            <DialogTitle>
+              Descartar {descartando?.length === 1 ? 'movimiento' : `${descartando?.length ?? 0} movimientos`}
+            </DialogTitle>
+            <DialogDescription>
+              {descartando?.length === 1
+                ? `${porClave.get(descartando[0])?.descripcion} · ${formatCLP(descartando ? descartando.reduce((t, c) => t + (porClave.get(c)?.entrada || porClave.get(c)?.salida || 0), 0) : 0)}.`
+                : `Suman ${formatCLP(descartando ? descartando.reduce((t, c) => t + (porClave.get(c)?.entrada || porClave.get(c)?.salida || 0), 0) : 0)}.`}
+              {' '}Dejan de contar en el saldo del libro, pero no se borran: el pedido o la factura quedan igual y
+              puedes restaurarlos cuando quieras con “Ver descartados”.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5">
+            <Label>Motivo (opcional)</Label>
+            <Input value={motivo} onChange={(e) => setMotivo(e.target.value)} maxLength={255} placeholder="Ej: llegó a otra cuenta" />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDescartando(null)}>Cancelar</Button>
+            <Button disabled={guardando} onClick={descartar}>Descartar</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={editInicio !== null} onOpenChange={(o) => !o && setEditInicio(null)}>
+        <DialogContent className="sm:max-w-[420px]">
+          <DialogHeader>
+            <DialogTitle>Punto de partida del libro</DialogTitle>
+            <DialogDescription>
+              Todo lo anterior a esta fecha deja de considerarse (cobros, pagos y movimientos manuales). Para partir con
+              el saldo correcto, registra ese día una entrada “Saldo inicial” con lo que había en la cuenta.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5">
+            <Label>Considerar desde</Label>
+            <Input type="date" value={editInicio ?? ''} onChange={(e) => setEditInicio(e.target.value)} />
+          </div>
+          <DialogFooter className="gap-2 sm:justify-between">
+            {libro.inicio ? (
+              <Button variant="ghost" disabled={guardando} onClick={() => guardarInicio(null)}>Usar todo el historial</Button>
+            ) : <span />}
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={() => setEditInicio(null)}>Cancelar</Button>
+              <Button disabled={guardando || !editInicio} onClick={() => guardarInicio(editInicio)}>Guardar</Button>
+            </div>
           </DialogFooter>
         </DialogContent>
       </Dialog>

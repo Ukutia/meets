@@ -13,7 +13,7 @@ from rest_framework.views import APIView
 from .cartola import asignar_huellas, extraer_con_ia, normalizar_filas, parse_fecha, parse_monto
 from .libro_caja import construir_libro
 from .contabilidad import factor_iva, resumen_anual, resumen_mensual
-from .models import (CATEGORIAS_CAJA, CATEGORIAS_GASTO, CATEGORIAS_MOVIMIENTO, AsignacionMovimiento, Cartola, CierreCaja, Cobro, ComentarioCaja,
+from .models import (CATEGORIAS_CAJA, CATEGORIAS_GASTO, CATEGORIAS_MOVIMIENTO, AsignacionMovimiento, Cartola, CierreCaja, Cobro, ComentarioCaja, DescarteCaja,
                      ConfiguracionContable, Factura, Gasto, MovimientoBancario, MovimientoCaja, PagoFactura, Pedido)
 
 def _error(mensaje, codigo=status.HTTP_400_BAD_REQUEST):
@@ -544,7 +544,8 @@ class LibroCajaView(APIView):
         receptor = request.query_params.get('receptor', 'todos')
         if receptor not in ('todos', 'empresa'):
             return _error('Receptor inválido')
-        libro = _libro_json(construir_libro(desde, hasta, receptor))
+        incluir = request.query_params.get('descartados') in ('1', 'true')
+        libro = _libro_json(construir_libro(desde, hasta, receptor, incluir_descartados=incluir))
         libro['categorias'] = [{'value': v, 'label': l} for v, l in CATEGORIAS_CAJA]
         cierre = _ultimo_cierre()
         libro['cierre'] = _cierre_json(cierre) if cierre else None
@@ -598,6 +599,68 @@ class MovimientoCajaDetailView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+def _linea_existe(clave):
+    origen, _, numero = clave.partition('-')
+    modelo = {'cobro': Cobro, 'pago': PagoFactura, 'manual': MovimientoCaja}.get(origen)
+    return bool(modelo) and numero.isdigit() and modelo.objects.filter(pk=int(numero)).exists()
+
+
+def _claves(data):
+    claves = data.get('claves')
+    if not isinstance(claves, list) or not claves:
+        raise ValueError('Indica los movimientos (claves)')
+    claves = list(dict.fromkeys(str(c).strip() for c in claves))
+    faltan = [c for c in claves if not _linea_existe(c)]
+    if faltan:
+        raise ValueError(f'Movimientos no encontrados: {", ".join(faltan[:5])}')
+    return claves
+
+
+class DescarteCajaView(APIView):
+    """Descarta líneas del libro (una o varias). No borra el cobro ni el pago."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        try:
+            claves = _claves(request.data)
+        except ValueError as e:
+            return _error(str(e))
+        motivo = str(request.data.get('motivo', '') or '').strip()[:255]
+        with transaction.atomic():
+            for clave in claves:
+                DescarteCaja.objects.update_or_create(clave=clave, defaults={'motivo': motivo, 'usuario': request.user})
+        return Response({'descartados': len(claves)})
+
+
+class RestaurarDescarteCajaView(APIView):
+    """Vuelve a considerar líneas descartadas."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        claves = request.data.get('claves')
+        if not isinstance(claves, list) or not claves:
+            return _error('Indica los movimientos (claves)')
+        n, _ = DescarteCaja.objects.filter(clave__in=[str(c) for c in claves]).delete()
+        return Response({'restaurados': n})
+
+
+class InicioLibroCajaView(APIView):
+    """Punto de partida del libro: lo anterior a esa fecha no se considera."""
+    permission_classes = [IsAuthenticated]
+
+    def put(self, request):
+        valor = request.data.get('fecha')
+        fecha = None
+        if valor:
+            fecha = parse_fecha(valor)
+            if not fecha:
+                return _error('Fecha inválida')
+        config = ConfiguracionContable.actual()
+        config.inicio_libro_caja = fecha
+        config.save(update_fields=['inicio_libro_caja'])
+        return Response({'inicio': fecha.isoformat() if fecha else None})
+
+
 class ComentarioCajaListView(APIView):
     """Agrega un comentario a una línea del libro (clave: cobro-N, pago-N, manual-N)."""
     permission_classes = [IsAuthenticated]
@@ -605,9 +668,7 @@ class ComentarioCajaListView(APIView):
     def post(self, request):
         clave = str(request.data.get('clave', '')).strip()
         texto = str(request.data.get('texto', '')).strip()
-        origen, _, numero = clave.partition('-')
-        modelo = {'cobro': Cobro, 'pago': PagoFactura, 'manual': MovimientoCaja}.get(origen)
-        if not modelo or not numero.isdigit() or not modelo.objects.filter(pk=int(numero)).exists():
+        if not _linea_existe(clave):
             return _error('Movimiento no encontrado', status.HTTP_404_NOT_FOUND)
         if not texto:
             return _error('El comentario no puede estar vacío')

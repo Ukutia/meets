@@ -4,7 +4,7 @@ No duplica datos: arma las líneas en memoria desde Cobro (entradas), PagoFactur
 (salidas) y MovimientoCaja (manuales: saldo inicial, aportes, retiros...)."""
 from decimal import Decimal
 
-from .models import ComentarioCaja, Cobro, MovimientoCaja, PagoFactura
+from .models import ComentarioCaja, ConfiguracionContable, Cobro, DescarteCaja, MovimientoCaja, PagoFactura
 
 CERO = Decimal('0')
 ORIGENES = ('pedido', 'factura', 'manual')
@@ -39,14 +39,28 @@ def _lineas(receptor):
         }
 
 
-def construir_libro(desde=None, hasta=None, receptor='todos'):
+def construir_libro(desde=None, hasta=None, receptor='todos', incluir_descartados=False):
     """`desde`/`hasta` son date o None. Devuelve saldo anterior, totales, resumen
-    por origen y los movimientos del rango con su saldo acumulado."""
-    # Orden estable: fecha, entradas antes que salidas, origen, id.
-    lineas = sorted(_lineas(receptor), key=lambda l: (
-        l['fecha'], l['entrada'] == CERO, ORIGENES.index(l['origen']), l['id']))
+    por origen y los movimientos del rango con su saldo acumulado.
 
-    saldo_anterior = sum((l['entrada'] - l['salida'] for l in lineas if desde and l['fecha'] < desde), CERO)
+    Lo anterior al punto de partida (ConfiguracionContable.inicio_libro_caja) no
+    existe para el libro. Las líneas descartadas no suman; con
+    `incluir_descartados` se listan igual, marcadas, sin mover el saldo."""
+    inicio = ConfiguracionContable.actual().inicio_libro_caja
+    descartes = {d.clave: d for d in DescarteCaja.objects.select_related('usuario')}
+    # Orden estable: fecha, entradas antes que salidas, origen, id.
+    lineas = sorted((l for l in _lineas(receptor) if not inicio or l['fecha'] >= inicio), key=lambda l: (
+        l['fecha'], l['entrada'] == CERO, ORIGENES.index(l['origen']), l['id']))
+    for l in lineas:
+        d = descartes.get(l['clave'])
+        l['descartado'] = d is not None
+        if d:
+            l['descarte'] = {'motivo': d.motivo, 'creado': d.creado.isoformat(),
+                             'usuario': d.usuario.get_username() if d.usuario else ''}
+
+    saldo_anterior = sum((l['entrada'] - l['salida'] for l in lineas
+                          if desde and l['fecha'] < desde and not l['descartado']), CERO)
+    descartados = 0
     saldo = saldo_anterior
     total_entradas = total_salidas = CERO
     resumen = {o: {'entradas': CERO, 'salidas': CERO} for o in ORIGENES}
@@ -60,6 +74,13 @@ def construir_libro(desde=None, hasta=None, receptor='todos'):
     for l in lineas:
         if (desde and l['fecha'] < desde) or (hasta and l['fecha'] > hasta):
             continue
+        if l['descartado']:
+            descartados += 1
+            if incluir_descartados:
+                l.pop('id')
+                movimientos.append({**l, 'fecha': l['fecha'].isoformat(), 'saldo': saldo,
+                                    'comentarios': comentarios.get(l['clave'], [])})
+            continue
         saldo += l['entrada'] - l['salida']
         total_entradas += l['entrada']
         total_salidas += l['salida']
@@ -71,5 +92,6 @@ def construir_libro(desde=None, hasta=None, receptor='todos'):
     return {
         'saldo_anterior': saldo_anterior, 'total_entradas': total_entradas,
         'total_salidas': total_salidas, 'saldo_final': saldo,
-        'resumen': resumen, 'movimientos': movimientos,
+        'resumen': resumen, 'movimientos': movimientos, 'descartados': descartados,
+        'inicio': inicio.isoformat() if inicio else None,
     }

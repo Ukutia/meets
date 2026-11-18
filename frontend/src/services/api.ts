@@ -338,7 +338,7 @@ export const getGastos = (params?: Record<string, string>) => api.get('/tesoreri
 export const createGasto = (data: Record<string, unknown>) => api.post('/tesoreria/gastos/', data);
 export const updateGasto = (id: number, data: Record<string, unknown>) => api.put(`/tesoreria/gastos/${id}/`, data);
 export const deleteGasto = (id: number) => api.delete(`/tesoreria/gastos/${id}/`);
-export const getLibroCaja = (params?: { desde?: string; hasta?: string; receptor?: string }) =>
+export const getLibroCaja = (params?: { desde?: string; hasta?: string; receptor?: string; descartados?: string }) =>
   api.get('/tesoreria/libro-caja/', { params });
 export const createMovimientoCaja = (data: Record<string, unknown>) => api.post('/tesoreria/libro-caja/movimientos/', data);
 export const updateMovimientoCaja = (id: number, data: Record<string, unknown>) => api.put(`/tesoreria/libro-caja/movimientos/${id}/`, data);
@@ -349,6 +349,10 @@ export const deleteComentarioCaja = (id: number) => api.delete(`/tesoreria/libro
 export const getCierresCaja = () => api.get('/tesoreria/libro-caja/cierres/');
 export const createCierreCaja = (data: Record<string, unknown>) => api.post('/tesoreria/libro-caja/cierres/', data);
 export const deleteCierreCaja = (id: number) => api.delete(`/tesoreria/libro-caja/cierres/${id}/`);
+export const descartarLineasCaja = (claves: string[], motivo: string) =>
+  api.post('/tesoreria/libro-caja/descartes/', { claves, motivo });
+export const restaurarLineasCaja = (claves: string[]) => api.post('/tesoreria/libro-caja/descartes/restaurar/', { claves });
+export const setInicioLibroCaja = (fecha: string | null) => api.put('/tesoreria/libro-caja/inicio/', { fecha });
 export const getContabilidad = (params?: { desde?: string; hasta?: string }) => api.get('/tesoreria/contabilidad/', { params });
 export interface ConfiguracionContable {
   tasa_impuesto_renta: string; tasa_ppm: string; tasa_iva: string; tasa_anticipo_carne: string;

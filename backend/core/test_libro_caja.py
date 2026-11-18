@@ -219,3 +219,77 @@ class CierreCajaTests(LibroCajaBase):
         self.assertEqual(self.cerrar('x', 0).status_code, 400)
         self.assertEqual(self.cerrar('2026-10-31', 'abc').status_code, 400)
         self.assertEqual(self.cerrar('2026-10-31', 0, receptor='zz').status_code, 400)
+
+
+class DescartesCajaTests(LibroCajaBase):
+    def descartar(self, claves, motivo='Otra cuenta'):
+        return self.client.post(reverse('descartes_caja'), {'claves': claves, 'motivo': motivo}, format='json')
+
+    def restaurar(self, claves):
+        return self.client.post(reverse('restaurar_descartes_caja'), {'claves': claves}, format='json')
+
+    def test_descartar_en_lote_saca_del_saldo_sin_borrar(self):
+        cobro = self.cobro(24000, date(2026, 10, 2))
+        pago = self.pagar_factura(5000, date(2026, 10, 3))
+        self.manual('entrada', 1000, '2026-10-04')
+        r = self.descartar([f'cobro-{cobro.pk}', f'pago-{pago.pk}'])
+        self.assertEqual(r.status_code, 200, r.content)
+        libro = self.libro()
+        self.assertEqual((libro['saldo_final'], libro['descartados']), (1000, 2))
+        self.assertEqual([m['origen'] for m in libro['movimientos']], ['manual'])
+        # El cobro y el pago siguen existiendo para el resto del sistema.
+        self.assertTrue(Cobro.objects.filter(pk=cobro.pk).exists())
+        self.assertTrue(PagoFactura.objects.filter(pk=pago.pk).exists())
+
+    def test_incluir_descartados_los_lista_sin_mover_saldo(self):
+        self.manual('entrada', 1000, '2026-10-01')
+        cobro = self.cobro(24000, date(2026, 10, 2))
+        self.descartar([f'cobro-{cobro.pk}'], 'Llegó a la cuenta personal')
+        movs = self.libro(descartados='1')['movimientos']
+        self.assertEqual(len(movs), 2)
+        self.assertTrue(movs[1]['descartado'])
+        self.assertEqual(movs[1]['saldo'], 1000)
+        self.assertEqual(movs[1]['descarte']['motivo'], 'Llegó a la cuenta personal')
+
+    def test_restaurar(self):
+        cobro = self.cobro(24000, date(2026, 10, 2))
+        self.descartar([f'cobro-{cobro.pk}'])
+        self.assertEqual(self.restaurar([f'cobro-{cobro.pk}']).json()['restaurados'], 1)
+        self.assertEqual(self.libro()['saldo_final'], 24000)
+
+    def test_descartado_no_cuenta_en_saldo_anterior(self):
+        cobro = self.cobro(24000, date(2026, 9, 2))
+        self.manual('entrada', 1000, '2026-09-03')
+        self.descartar([f'cobro-{cobro.pk}'])
+        self.assertEqual(self.libro(desde='2026-10-01')['saldo_anterior'], 1000)
+
+    def test_validaciones(self):
+        self.assertEqual(self.descartar([]).status_code, 400)
+        self.assertEqual(self.descartar(['cobro-9999']).status_code, 400)
+        self.assertEqual(self.descartar('cobro-1').status_code, 400)
+        self.assertEqual(self.restaurar([]).status_code, 400)
+
+    def test_descartar_altera_un_cierre_previo(self):
+        cobro = self.cobro(24000, date(2026, 10, 2))
+        self.client.post(reverse('cierres_caja'), {'fecha': '2026-10-31', 'saldo_real': 24000}, format='json')
+        self.descartar([f'cobro-{cobro.pk}'])
+        [c] = self.client.get(reverse('cierres_caja')).json()
+        self.assertTrue(c['alterado'])
+
+
+class InicioLibroCajaTests(LibroCajaBase):
+    def test_punto_de_partida_ignora_lo_anterior(self):
+        self.cobro(24000, date(2026, 9, 2))
+        self.pagar_factura(5000, date(2026, 9, 3))
+        self.manual('entrada', 1000, '2026-10-01')
+        r = self.client.put(reverse('inicio_libro_caja'), {'fecha': '2026-10-01'}, format='json')
+        self.assertEqual(r.status_code, 200, r.content)
+        libro = self.libro()
+        self.assertEqual((libro['inicio'], libro['saldo_final'], len(libro['movimientos'])), ('2026-10-01', 1000, 1))
+        self.assertEqual(self.libro(desde='2026-10-15')['saldo_anterior'], 1000)
+        # Quitar el punto de partida vuelve a mostrar todo.
+        self.client.put(reverse('inicio_libro_caja'), {'fecha': None}, format='json')
+        self.assertEqual(self.libro()['saldo_final'], 20000)
+
+    def test_fecha_invalida(self):
+        self.assertEqual(self.client.put(reverse('inicio_libro_caja'), {'fecha': 'x'}, format='json').status_code, 400)

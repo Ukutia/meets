@@ -745,6 +745,16 @@ class ComentarioCaja(models.Model):
         ordering = ['creado', 'id']
 
 
+class DescarteCaja(models.Model):
+    """Línea del libro de caja que no se considera (p. ej. plata que llegó a
+    otra cuenta). No borra el cobro ni el pago: solo lo saca del libro y se
+    puede restaurar. `clave` es la de la línea (cobro-12, pago-5, manual-3)."""
+    clave = models.CharField(max_length=40, unique=True)
+    motivo = models.CharField(max_length=255, blank=True, default='')
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    creado = models.DateTimeField(auto_now_add=True)
+
+
 class CierreCaja(models.Model):
     """Arqueo del libro de caja a una fecha: lo que dice el sistema contra el
     saldo real (banco o efectivo contado). Bloquea los movimientos manuales
@@ -780,6 +790,8 @@ class ConfiguracionContable(models.Model):
     rut_empresa = models.CharField(max_length=15, blank=True, default='')
     inicio_actividades = models.DateField(null=True, blank=True)
     regimen = models.CharField(max_length=100, blank=True, default='')
+    # Punto de partida del libro de caja: lo anterior a esta fecha no se considera.
+    inicio_libro_caja = models.DateField(null=True, blank=True)
 
     @classmethod
     def actual(cls):
