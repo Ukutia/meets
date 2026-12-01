@@ -36,7 +36,7 @@ DEBUG = True
 # Busca estas líneas o agrégalas:
 MEDIA_URL = '/media/'
 # Esto le dice a Django que los archivos están en la carpeta 'comprobantes_pagos'
-MEDIA_ROOT = os.path.join(BASE_DIR.parent, 'comprobantes_pagos')
+MEDIA_ROOT = os.environ.get('MEDIA_ROOT') or os.path.join(BASE_DIR.parent, 'comprobantes_pagos')
 
 ALLOWED_HOSTS = ['*']
 
@@ -147,8 +147,6 @@ USE_TZ = True
 # 3. Archivos estáticos y Media
 STATIC_URL = '/static/'
 STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
-MEDIA_URL = '/media/'
-MEDIA_ROOT = os.path.join(BASE_DIR.parent, 'comprobantes_pagos')
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.1/ref/settings/#default-auto-field

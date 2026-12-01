@@ -93,7 +93,8 @@ export default function CierreMes() {
   });
 
   const pedidos = useMemo(() => {
-    const q = busqueda.trim().toLowerCase();
+    // Acepta "#12" como se muestra en la tabla.
+    const q = busqueda.trim().toLowerCase().replace(/^#/, '');
     const filtrados = (data?.pedidos ?? []).filter((p) => {
       if (filtro === 'por_cobrar' && p.estado_cobro === 'pagado') return false;
       // Los documentos con diferencias de monto o tipo también cuentan como emitidos.
@@ -101,8 +102,8 @@ export default function CierreMes() {
       if (filtro === 'sin_documento' && p.estado_tributario === 'emitido') return false;
       if (filtro === 'alertas' && p.alertas.length === 0) return false;
       if (!q) return true;
-      return p.cliente.nombre.toLowerCase().includes(q) || String(p.id) === q
-        || p.documentos.some((d) => String(d.folio) === q);
+      return p.cliente.nombre.toLowerCase().includes(q) || String(p.id).startsWith(q)
+        || p.documentos.some((d) => String(d.folio).startsWith(q));
     });
     const valor = CLAVES_ORDEN[orden.campo];
     const dir = orden.dir === 'asc' ? 1 : -1;
