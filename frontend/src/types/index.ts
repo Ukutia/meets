@@ -94,6 +94,7 @@ export interface Pedido {
   pagado_banco?: number;
   bodega?: number | null;
   bodega_nombre?: string | null;
+  fotos?: { id: number; url: string }[];
 }
 
 

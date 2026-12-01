@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import React from 'react';
 import {
   Plus, Search, MessageCircle, CheckCircle2,
-  Trash2, ChevronDown, ChevronRight, MoreVertical, Edit2, TrendingUp, XCircle, CheckSquare, X, MapPin, Check, Navigation
+  Trash2, ChevronDown, ChevronRight, MoreVertical, Edit2, TrendingUp, XCircle, CheckSquare, X, MapPin, Check, Navigation, Camera
 } from 'lucide-react';
 import { DecimalInput } from '@/components/shared/DecimalInput';
 import { DireccionDialog } from '@/components/shared/DireccionDialog';
@@ -15,14 +15,14 @@ import { RangoFechaSelect, rangoInicial, type RangoState } from '@/components/sh
 import { useBodegas } from '@/components/shared/BodegasStock';
 import { useConfirm } from '@/components/shared/ConfirmDialog';
 import { usePeriodo } from '@/contexts/PeriodoContext';
-import { cn, decimalATexto, enRango, formatCLP, parseDecimal } from '@/lib/utils';
+import { cn, decimalATexto, enRango, formatCLP, mediaUrl, parseDecimal } from '@/lib/utils';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Badge } from '@/components/ui/badge';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { invalidarPreReservas } from '@/lib/preReservas';
 import { HistorialPreReserva } from '@/components/shared/AuditoriaPreReservaList';
-import { getPedidos, updatePedido, cancelarPedido, cancelarProductoPedido, agregarProductoPedido, getProductos } from '@/services/api';
+import { getPedidos, updatePedido, cancelarPedido, cancelarProductoPedido, agregarProductoPedido, getProductos, subirFotosPedido, eliminarFotoPedido } from '@/services/api';
 import { LoadingSpinner } from '@/components/shared/LoadingSpinner';
 import { ErrorMessage } from '@/components/shared/ErrorMessage';
 import type { Pedido, Producto } from '@/types';
@@ -134,6 +134,21 @@ export default function Pedidos() {
       // Anulado si esa era la última línea activa).
       setSelectedPedido(response.data);
       toast({ title: "Producto cancelado", description: "El stock fue devuelto al inventario." });
+    },
+  });
+
+  // Fotos de respaldo (la pesa). Solo se actualizan las fotos del pedido abierto
+  // para no pisar los kilos que se estén editando en el diálogo.
+  const fotosMutation = useMutation({
+    mutationFn: (p: { id: number; archivos?: File[]; borrar?: number }) =>
+      p.borrar ? eliminarFotoPedido(p.borrar) : subirFotosPedido(p.id, p.archivos ?? []),
+    onSuccess: (response) => {
+      const fotos = (response.data as Pedido).fotos ?? [];
+      setSelectedPedido((prev) => (prev && prev.id === response.data.id ? { ...prev, fotos } : prev));
+      queryClient.setQueryData<Pedido[]>(['pedidos'], (old) => old?.map((x) => (x.id === response.data.id ? { ...x, fotos } : x)));
+    },
+    onError: (err: any) => {
+      toast({ title: 'No se pudo guardar la foto', description: err?.response?.data?.error ?? 'Error al subir/eliminar la foto', variant: 'destructive' });
     },
   });
 
@@ -811,6 +826,50 @@ export default function Pedidos() {
                   </SelectContent>
                 </Select>
                 <p className="text-xs text-muted-foreground">Al cambiarla, las unidades del pedido se pasan de la bodega anterior a esta.</p>
+              </div>
+            )}
+            {selectedPedido && (
+              <div className="space-y-2">
+                <label className="text-[10px] font-black uppercase text-slate-400 ml-1">Fotos de la pesa (respaldo)</label>
+                <div className="flex flex-wrap gap-2">
+                  {(selectedPedido.fotos ?? []).map((f) => (
+                    <div key={f.id} className="relative h-20 w-20 overflow-hidden rounded-lg border bg-slate-100">
+                      <a href={mediaUrl(f.url)} target="_blank" rel="noreferrer">
+                        <img src={mediaUrl(f.url)} alt="Foto de la pesa" className="h-full w-full object-cover" />
+                      </a>
+                      <button
+                        type="button"
+                        aria-label="Eliminar foto"
+                        className="absolute right-0.5 top-0.5 rounded-full bg-black/60 p-0.5 text-white"
+                        disabled={fotosMutation.isPending}
+                        onClick={() => confirm({
+                          title: 'Eliminar foto',
+                          description: 'Se borrará esta foto de respaldo.',
+                          confirmLabel: 'Eliminar',
+                          destructive: true,
+                          onConfirm: () => fotosMutation.mutate({ id: selectedPedido.id, borrar: f.id }),
+                        })}
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                  <label className={cn('flex h-20 w-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border border-dashed text-slate-500', fotosMutation.isPending && 'pointer-events-none opacity-50')}>
+                    <Camera className="h-5 w-5" />
+                    <span className="text-[10px] font-semibold">{fotosMutation.isPending ? 'Subiendo…' : 'Agregar'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => {
+                        const archivos = Array.from(e.target.files ?? []);
+                        e.target.value = '';
+                        if (archivos.length) fotosMutation.mutate({ id: selectedPedido.id, archivos });
+                      }}
+                    />
+                  </label>
+                </div>
               </div>
             )}
             {selectedPedido?.detalles.map((det, idx) => {

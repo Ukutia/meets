@@ -209,11 +209,15 @@ class PedidoSerializer(serializers.ModelSerializer):
     vendedor = VendedorSerializer()
     pagado_banco = serializers.SerializerMethodField()
     bodega_nombre = serializers.CharField(source='bodega.nombre', read_only=True, default=None)
+    fotos = serializers.SerializerMethodField()
 
     class Meta:
         model = Pedido
-        fields = ['id', 'cliente', 'vendedor', 'fecha', 'fecha_entrega', 'estado', 'detalles', 'total', 'observaciones', 'tipo_recibo', 'pagado_banco', 'bodega', 'bodega_nombre']
+        fields = ['id', 'cliente', 'vendedor', 'fecha', 'fecha_entrega', 'estado', 'detalles', 'total', 'observaciones', 'tipo_recibo', 'pagado_banco', 'bodega', 'bodega_nombre', 'fotos']
         read_only_fields = ['fecha']
+
+    def get_fotos(self, obj):
+        return [{'id': f.id, 'url': f.imagen.url} for f in obj.fotos.all()]
 
     def get_pagado_banco(self, obj):
         # Lo cobrado según movimientos de la cartola asociados a este pedido.

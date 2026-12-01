@@ -196,6 +196,12 @@ export const createPedido = (data: {
   tipo_recibo?: 'Boleta' | 'Factura';
   bodega?: number;
 }) => api.post<Pedido>('/pedidos/crear/', data);
+export const subirFotosPedido = (id: number, archivos: File[]) => {
+  const fd = new FormData();
+  archivos.forEach((a) => fd.append('imagenes', a));
+  return api.post<Pedido>(`/pedidos/${id}/fotos/`, fd, { headers: { 'Content-Type': 'multipart/form-data' } });
+};
+export const eliminarFotoPedido = (fotoId: number) => api.delete<Pedido>(`/pedidos/fotos/${fotoId}/`);
 export const cancelarPedido = (id: number) => api.post(`/pedidos/cancelar/`, { pedido_id: id });
 export const cancelarProductoPedido = (pedidoId: number, detalleId: number) =>
   api.post<Pedido>(`/pedidos/cancelar-producto/`, { pedido_id: pedidoId, detalle_id: detalleId });

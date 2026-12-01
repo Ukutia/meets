@@ -284,6 +284,16 @@ class Pedido(models.Model):
     
 
 
+class FotoPedido(models.Model):
+    """Foto de respaldo de un pedido (p. ej. la pesa con el peso real). Un pedido puede tener varias."""
+    pedido = models.ForeignKey(Pedido, on_delete=models.CASCADE, related_name="fotos")
+    imagen = models.ImageField(upload_to="fotos_pedidos/")
+    creada = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+
+
 class DetallePedido(models.Model):
     pedido = models.ForeignKey(Pedido, on_delete=models.CASCADE, related_name="detalles", verbose_name="Pedido")
     producto = models.ForeignKey(Producto, on_delete=models.CASCADE, verbose_name="Producto")

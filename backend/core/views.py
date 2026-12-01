@@ -1,7 +1,7 @@
 from rest_framework.views import APIView, PermissionDenied
 from rest_framework.response import Response
 from rest_framework import status
-from .models import Producto, Pedido, FacturaDetallePedido, Vendedor, DetallePedido, Cliente, Factura, DetalleFactura, PagoFactura, EntradaProducto,Proveedor, PagoVendedor, AjusteInventario, HistorialPrecioProducto, PerfilUsuario, NotaCredito, MovimientoCongelado, RegistroPreReserva, Bodega
+from .models import Producto, Pedido, FacturaDetallePedido, Vendedor, DetallePedido, Cliente, Factura, DetalleFactura, PagoFactura, EntradaProducto,Proveedor, PagoVendedor, AjusteInventario, HistorialPrecioProducto, PerfilUsuario, NotaCredito, MovimientoCongelado, RegistroPreReserva, Bodega, FotoPedido
 from .serializers import RegistroPreReservaSerializer, MovimientoCongeladoSerializer, NotaCreditoSerializer, MyTokenObtainPairSerializer, ProductoSerializer, PedidoSerializer,ProveedorSerializer, ClienteSerializer, FacturaSerializer, PagoFacturaSerializer, VendedorSerializer, HistorialPrecioProductoSerializer, AjusteInventarioSerializer
 from .contabilidad import mermas_valorizadas, resumen_mensual, resumen_anual
 from .models import ConfiguracionContable, DetalleConteo
@@ -14,6 +14,7 @@ from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_HALF_UP
 
 from rest_framework_simplejwt.views import TokenObtainPairView
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.parsers import MultiPartParser, FormParser
 
 class MyTokenObtainPairView(TokenObtainPairView):
     serializer_class = MyTokenObtainPairSerializer
@@ -54,7 +55,7 @@ class PedidoListView(APIView):
     permission_classes = [IsAuthenticated]
     def get(self, request):
         pedidos = Pedido.objects.select_related('cliente__vendedor', 'vendedor').prefetch_related(
-            'detalles__producto', 'asignaciones_banco').order_by('-fecha')
+            'detalles__producto', 'asignaciones_banco', 'fotos').order_by('-fecha')
         if request.query_params.get('incluir_anulados') != '1':
             pedidos = pedidos.exclude(estado="Anulado")
         serializer = PedidoSerializer(pedidos, many=True)
@@ -1179,6 +1180,42 @@ class AgregarProductoPedido(APIView):
             return _error_de_validacion(e)
         except Exception as e:
             return Response({'error': f'Error al agregar el producto: {str(e)}'}, status=status.HTTP_400_BAD_REQUEST)
+
+
+class FotosPedidoView(APIView):
+    """Fotos de respaldo del pedido (la pesa, etc.). POST sube una o varias (campo 'imagenes')."""
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request, pk):
+        try:
+            pedido = Pedido.objects.get(pk=pk)
+        except Pedido.DoesNotExist:
+            return Response({'error': 'Pedido no encontrado'}, status=status.HTTP_404_NOT_FOUND)
+        archivos = request.FILES.getlist('imagenes')
+        if not archivos:
+            return Response({'error': 'No se envió ninguna imagen'}, status=status.HTTP_400_BAD_REQUEST)
+        for a in archivos:
+            if not (a.content_type or '').startswith('image/'):
+                return Response({'error': f'"{a.name}" no es una imagen'}, status=status.HTTP_400_BAD_REQUEST)
+        with transaction.atomic():
+            for a in archivos:
+                FotoPedido.objects.create(pedido=pedido, imagen=a)
+        return Response(PedidoSerializer(pedido).data, status=status.HTTP_201_CREATED)
+
+
+class FotoPedidoDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def delete(self, request, pk):
+        try:
+            foto = FotoPedido.objects.select_related('pedido').get(pk=pk)
+        except FotoPedido.DoesNotExist:
+            return Response({'error': 'Foto no encontrada'}, status=status.HTTP_404_NOT_FOUND)
+        pedido = foto.pedido
+        foto.imagen.delete(save=False)
+        foto.delete()
+        return Response(PedidoSerializer(pedido).data)
 
 
 class ObtenerPedido(APIView):
