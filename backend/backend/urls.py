@@ -30,7 +30,9 @@ urlpatterns = [
     path('api/', include('core.urls')),
 ]
 
-# ESTO ES LO QUE TE FALTA:
-if settings.DEBUG:
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+# Archivos subidos: se guardan en la base de datos (core.storage) y se sirven
+# siempre, no solo con DEBUG.
+from django.urls import re_path
+from core.views import servir_archivo
+urlpatterns += [re_path(r'^media/(?P<path>.*)$', servir_archivo)]
 

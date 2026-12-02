@@ -34,3 +34,17 @@ class FotosPedidoTests(APITestCase):
         f = SimpleUploadedFile('x.txt', b'hola', content_type='text/plain')
         r = self.client.post(f'/api/pedidos/{self.pedido.id}/fotos/', {'imagenes': [f]}, format='multipart')
         self.assertEqual(r.status_code, 400)
+
+    def test_foto_se_guarda_en_bd_y_se_sirve(self):
+        from .models import ArchivoGuardado
+        r = self.client.post(f'/api/pedidos/{self.pedido.id}/fotos/', {'imagenes': [_img()]}, format='multipart')
+        url = r.data['fotos'][0]['url']
+        self.assertTrue(url.startswith('/media/fotos_pedidos/'))
+        self.assertEqual(ArchivoGuardado.objects.count(), 1)
+        self.client.force_authenticate(None)  # las <img> no mandan token
+        resp = self.client.get(url)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp['Content-Type'], 'image/jpeg')
+        self.client.force_authenticate(User.objects.get(username='u'))
+        self.client.delete(f"/api/pedidos/fotos/{r.data['fotos'][0]['id']}/")
+        self.assertEqual(ArchivoGuardado.objects.count(), 0)

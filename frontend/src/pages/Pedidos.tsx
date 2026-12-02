@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { DecimalInput } from '@/components/shared/DecimalInput';
 import { DireccionDialog } from '@/components/shared/DireccionDialog';
+import { FotosPesa } from '@/components/shared/FotosPesa';
 import { InsetGroup, ListRow } from '@/components/shared/InsetList';
 import { SwipeRow, type AccionDeslizar } from '@/components/shared/SwipeRow';
 import { Button } from '@/components/ui/button';
@@ -584,6 +585,15 @@ export default function Pedidos() {
                           onClick={() => setDireccionPedido(pedido)}
                         />
                         <ListRow icon={Edit2} title="Editar pedido" chevron onClick={() => abrirEdicion(pedido)} />
+                        {pedido.estado !== 'Anulado' && (
+                          <ListRow
+                            icon={Camera}
+                            title="Fotos de la pesa"
+                            subtitle={pedido.fotos?.length ? `${pedido.fotos.length} adjunta${pedido.fotos.length > 1 ? 's' : ''}` : 'Sin fotos'}
+                            chevron
+                            onClick={() => abrirEdicion(pedido)}
+                          />
+                        )}
                         <ListRow icon={TrendingUp} title="Ver ganancia" chevron onClick={() => setSelectedPedidoGanancia(pedido)} />
                         {abierta && <ListRow icon={CheckCircle2} title="Marcar pagado" onClick={() => pedirMarcarPagado(pedido)} />}
                         {pedido.estado !== 'Anulado' && <ListRow icon={Trash2} title="Anular pedido" destructive onClick={() => pedirAnular(pedido)} />}
@@ -828,48 +838,20 @@ export default function Pedidos() {
                 <p className="text-xs text-muted-foreground">Al cambiarla, las unidades del pedido se pasan de la bodega anterior a esta.</p>
               </div>
             )}
-            {selectedPedido && (
-              <div className="space-y-2">
-                <label className="text-[10px] font-black uppercase text-slate-400 ml-1">Fotos de la pesa (respaldo)</label>
-                <div className="flex flex-wrap gap-2">
-                  {(selectedPedido.fotos ?? []).map((f) => (
-                    <div key={f.id} className="relative h-20 w-20 overflow-hidden rounded-lg border bg-slate-100">
-                      <a href={mediaUrl(f.url)} target="_blank" rel="noreferrer">
-                        <img src={mediaUrl(f.url)} alt="Foto de la pesa" className="h-full w-full object-cover" />
-                      </a>
-                      <button
-                        type="button"
-                        aria-label="Eliminar foto"
-                        className="absolute right-0.5 top-0.5 rounded-full bg-black/60 p-0.5 text-white"
-                        disabled={fotosMutation.isPending}
-                        onClick={() => confirm({
-                          title: 'Eliminar foto',
-                          description: 'Se borrará esta foto de respaldo.',
-                          confirmLabel: 'Eliminar',
-                          destructive: true,
-                          onConfirm: () => fotosMutation.mutate({ id: selectedPedido.id, borrar: f.id }),
-                        })}
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                  <label className={cn('flex h-20 w-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border border-dashed text-slate-500', fotosMutation.isPending && 'pointer-events-none opacity-50')}>
-                    <Camera className="h-5 w-5" />
-                    <span className="text-[10px] font-semibold">{fotosMutation.isPending ? 'Subiendo…' : 'Agregar'}</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      multiple
-                      className="hidden"
-                      onChange={(e) => {
-                        const archivos = Array.from(e.target.files ?? []);
-                        e.target.value = '';
-                        if (archivos.length) fotosMutation.mutate({ id: selectedPedido.id, archivos });
-                      }}
-                    />
-                  </label>
-                </div>
+            {selectedPedido && selectedPedido.estado !== 'Anulado' && (
+              <div className="rounded-xl border bg-white p-3">
+                <FotosPesa
+                  fotos={(selectedPedido.fotos ?? []).map((f) => ({ key: f.id, src: mediaUrl(f.url) }))}
+                  ocupado={fotosMutation.isPending}
+                  onAgregar={(archivos) => fotosMutation.mutate({ id: selectedPedido.id, archivos })}
+                  onEliminar={(key) => confirm({
+                    title: 'Eliminar foto',
+                    description: 'Se borrará esta foto de respaldo.',
+                    confirmLabel: 'Eliminar',
+                    destructive: true,
+                    onConfirm: () => fotosMutation.mutate({ id: selectedPedido.id, borrar: Number(key) }),
+                  })}
+                />
               </div>
             )}
             {selectedPedido?.detalles.map((det, idx) => {

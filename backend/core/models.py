@@ -1007,3 +1007,17 @@ class CierreTributario(models.Model):
     declarado = models.JSONField(default=dict, blank=True)
     historial = models.JSONField(default=list, blank=True)
     actualizado = models.DateTimeField(auto_now=True)
+
+
+class ArchivoGuardado(models.Model):
+    """Contenido de los archivos subidos (fotos, comprobantes, PDFs). Se guardan en
+    la base de datos porque el disco del contenedor en Railway se borra en cada
+    deploy. Lo usa core.storage.BaseDatosStorage."""
+    nombre = models.CharField(max_length=255, unique=True)
+    contenido = models.BinaryField()
+    tipo = models.CharField(max_length=100, blank=True, default='')
+    tamano = models.PositiveIntegerField(default=0)
+    creado = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.nombre

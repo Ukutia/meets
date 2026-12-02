@@ -148,6 +148,13 @@ USE_TZ = True
 STATIC_URL = '/static/'
 STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
 
+# Los archivos subidos se guardan en la base de datos: el disco de Railway se
+# borra en cada deploy y los comprobantes quedaban en 404.
+STORAGES = {
+    'default': {'BACKEND': 'core.storage.BaseDatosStorage'},
+    'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'},
+}
+
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.1/ref/settings/#default-auto-field
 

@@ -17,7 +17,8 @@ import {
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { createPedido, getClientes, getProductos, getStock } from '@/services/api';
+import { createPedido, getClientes, getProductos, getStock, subirFotosPedido } from '@/services/api';
+import { FotosPesa } from '@/components/shared/FotosPesa';
 import { LoadingSpinner } from '@/components/shared/LoadingSpinner';
 import { ErrorMessage } from '@/components/shared/ErrorMessage';
 import { useConfirm } from '@/components/shared/ConfirmDialog';
@@ -76,6 +77,9 @@ export default function PedidoNuevo() {
   const [detalles, setDetalles] = useState<DetalleProducto[]>([]);
   const [productoSeleccionado, setProductoSeleccionado] = useState('');
   const [bodegaId, setBodegaId] = useState('ninguna');
+  // Fotos de la pesa elegidas antes de crear el pedido; se suben al confirmarlo.
+  const [fotos, setFotos] = useState<{ key: string; file: File; src: string }[]>([]);
+  useEffect(() => () => fotos.forEach((f) => URL.revokeObjectURL(f.src)), []); // eslint-disable-line react-hooks/exhaustive-deps
   const { data: bodegas = [] } = useBodegas();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -173,10 +177,10 @@ export default function PedidoNuevo() {
   const lineaPesoPendiente = detalles.findIndex((_, i) => calculados[i].pesoConPendientes);
 
   const pedidoMutation = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (!clienteSeleccionado) throw new Error('Debe seleccionar un cliente');
       if (detalles.length === 0) throw new Error('Debe agregar al menos un producto');
-      return createPedido({
+      const resp = await createPedido({
         cliente: clienteSeleccionado.id,
         vendedor: clienteSeleccionado.vendedor.id,
         tipo_recibo: tipoRecibo,
@@ -193,6 +197,18 @@ export default function PedidoNuevo() {
         ...(bodegaId !== 'ninguna' ? { bodega: Number(bodegaId) } : {}),
         ...(lineasPendientes.length > 0 ? { permitir_pre_reserva: true } : {}),
       });
+      if (fotos.length > 0) {
+        try {
+          await subirFotosPedido(resp.data.id, fotos.map((f) => f.file));
+        } catch (e: any) {
+          toast({
+            title: `Pedido #${resp.data.id} creado, pero las fotos no se subieron`,
+            description: e?.response?.data?.error || 'Puedes agregarlas desde Editar pedido.',
+            variant: 'destructive',
+          });
+        }
+      }
+      return resp;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['pedidos'] });
@@ -475,6 +491,22 @@ export default function PedidoNuevo() {
                 onChange={(e) => setObservaciones(e.target.value)}
               />
             </div>
+
+            <FotosPesa
+              fotos={fotos}
+              onAgregar={(archivos) =>
+                setFotos((prev) => [
+                  ...prev,
+                  ...archivos.map((file) => ({ key: `${Date.now()}-${Math.random()}`, file, src: URL.createObjectURL(file) })),
+                ])
+              }
+              onEliminar={(key) =>
+                setFotos((prev) => {
+                  prev.filter((f) => f.key === key).forEach((f) => URL.revokeObjectURL(f.src));
+                  return prev.filter((f) => f.key !== key);
+                })
+              }
+            />
           </CardContent>
         </Card>
       )}

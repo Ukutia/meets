@@ -2534,3 +2534,20 @@ class PerfilView(APIView):
                 setattr(perfil, campo, None)
         perfil.save()
         return self._respuesta(request, perfil, vendedor)
+
+
+from django.http import FileResponse, Http404, HttpResponse
+from django.views.static import serve as _serve_estatico
+from django.conf import settings as _settings
+
+
+def servir_archivo(request, path):
+    """Sirve /media/<path>: primero desde la base de datos (BaseDatosStorage) y,
+    si no está, desde MEDIA_ROOT (archivos antiguos en disco local)."""
+    from .models import ArchivoGuardado
+    fila = ArchivoGuardado.objects.filter(nombre=path.lstrip('/')).first()
+    if fila is not None:
+        resp = HttpResponse(bytes(fila.contenido), content_type=fila.tipo or 'application/octet-stream')
+        resp['Cache-Control'] = 'private, max-age=86400'
+        return resp
+    return _serve_estatico(request, path, document_root=_settings.MEDIA_ROOT)
