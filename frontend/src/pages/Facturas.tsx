@@ -86,6 +86,7 @@ export default function Facturas() {
   const [detalles, setDetalles] = useState<DetalleFacturaForm[]>([]);
   // Estado del diálogo de EDICIÓN de una factura existente.
   const [editFactura, setEditFactura] = useState<Factura | null>(null);
+  const [editNumero, setEditNumero] = useState('');
   const [editProveedor, setEditProveedor] = useState('');
   const [editFecha, setEditFecha] = useState('');
   const [editDetalles, setEditDetalles] = useState<EditLinea[]>([]);
@@ -267,6 +268,7 @@ export default function Facturas() {
   // Abrir el diálogo de edición pre-poblado con la factura seleccionada.
   const openEdit = (f: Factura) => {
     setEditFactura(f);
+    setEditNumero(f.numero_factura);
     setEditProveedor(f.proveedor != null ? String(f.proveedor) : '');
     setEditFecha(f.fecha ? String(f.fecha).split('T')[0] : '');
     setEditVencimiento(f.fecha_vencimiento ?? '');
@@ -304,6 +306,7 @@ export default function Facturas() {
   const updateMutation = useMutation({
     mutationFn: () =>
       updateFactura(editFactura!.numero_factura, {
+        ...(editNumero.trim() && editNumero.trim() !== editFactura!.numero_factura ? { nuevo_numero: editNumero.trim() } : {}),
         proveedor: editProveedor,
         fecha: editFecha,
         fecha_vencimiento: editVencimiento || null,
@@ -324,6 +327,7 @@ export default function Facturas() {
       queryClient.invalidateQueries({ queryKey: ['auditoria-pre-reservas'] });
       toast({ title: 'Éxito', description: 'Factura actualizada.' });
       setEditFactura(null);
+      setSelectedFactura(null);
     },
     onError: (err: any) => {
       toast({ title: 'Error', description: err.response?.data?.error || 'Error al actualizar', variant: 'destructive' });
@@ -972,6 +976,10 @@ export default function Facturas() {
               {/* Cabecera editable */}
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
+                  <Label>N° de factura</Label>
+                  <Input value={editNumero} onChange={(e) => setEditNumero(e.target.value)} />
+                </div>
+                <div className="space-y-2">
                   <Label>Proveedor</Label>
                   <Select value={editProveedor} onValueChange={setEditProveedor}>
                     <SelectTrigger><SelectValue placeholder="Seleccione proveedor" /></SelectTrigger>
@@ -1109,7 +1117,7 @@ export default function Facturas() {
             <Button variant="secondary" onClick={() => setEditFactura(null)}>Cancelar</Button>
             <Button
               onClick={() => updateMutation.mutate()}
-              disabled={updateMutation.isPending || editTieneError}
+              disabled={updateMutation.isPending || editTieneError || !editNumero.trim()}
             >
               Guardar Cambios
             </Button>

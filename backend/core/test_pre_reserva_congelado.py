@@ -7,7 +7,7 @@ from django.test import TestCase
 from django.urls import reverse
 from rest_framework.test import APIClient
 
-from .models import (Cliente, DetalleFactura, DetallePedido, EntradaProducto, FacturaDetallePedido,
+from .models import (Cliente, DetalleFactura, Factura, DetallePedido, EntradaProducto, FacturaDetallePedido,
                      MovimientoCongelado, Pedido, Producto, Proveedor, Vendedor)
 
 
@@ -429,6 +429,21 @@ class EditarFacturaConCongeladoTests(BaseStock):
         self.assertEqual(costos, {Decimal("9500")})
         self.assertEqual(EntradaProducto.objects.get(producto=self.producto, congelado=False).costo_por_kilo,
                          Decimal("9500"))
+
+    def test_cambiar_numero_de_factura_mueve_todo_a_la_nueva(self):
+        r = self.client.put(reverse("actualizar_factura", args=["100"]), {"nuevo_numero": "555"}, format="json")
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertFalse(Factura.objects.filter(pk="100").exists())
+        self.assertEqual(DetalleFactura.objects.get(id=self.det.id).factura_id, "555")
+        self.assertFalse(EntradaProducto.objects.exclude(factura="555").filter(producto=self.producto).exists())
+        self.assertEqual(self.ledger()[0], 3)
+        self.assertEqual(self.ledger(congelado=True)[0], 4)
+
+    def test_cambiar_a_numero_existente_falla(self):
+        self.crear_factura("200", 1, 1, 1000)
+        r = self.client.put(reverse("actualizar_factura", args=["100"]), {"nuevo_numero": "200"}, format="json")
+        self.assertEqual(r.status_code, 400, r.content)
+        self.assertTrue(Factura.objects.filter(pk="100").exists())
 
 
 # ---------------------------------------------------------------------------

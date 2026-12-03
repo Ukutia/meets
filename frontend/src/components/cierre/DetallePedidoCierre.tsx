@@ -164,6 +164,9 @@ export function DetallePedidoCierre({ pedido, receptorPorDefecto, emision, onClo
                     {formatFecha(c.fecha)} · recibió {c.receptor === 'empresa' ? 'la empresa' : (c.vendedor_nombre ?? 'el vendedor')}
                     {c.usuario && ` · registró ${c.usuario}`}
                   </p>
+                  {!c.automatico && (
+                    <EditarReceptor cobro={c} vendedor={pedido.vendedor?.nombre} onListo={refrescar} onError={error} />
+                  )}
                   {c.comentario && <p className="text-xs">{c.comentario}</p>}
                   {c.comprobante && <a className="text-xs text-primary hover:underline" href={mediaUrl(c.comprobante)} target="_blank" rel="noreferrer">Ver comprobante</a>}
                   {c.automatico && <ConfirmarCobro cobro={c} vendedor={pedido.vendedor?.nombre} onListo={refrescar} onError={error} />}
@@ -308,6 +311,29 @@ export function DetallePedidoCierre({ pedido, receptorPorDefecto, emision, onClo
         {dialog}
       </SheetContent>
     </Sheet>
+  );
+}
+
+// Cambia a quién se le pagó en un cobro ya registrado.
+function EditarReceptor({ cobro, vendedor, onListo, onError }: {
+  cobro: CobroCierre; vendedor?: string; onListo: () => void; onError: (e: unknown) => void;
+}) {
+  const guardar = useMutation({
+    mutationFn: (receptor: Receptor) => actualizarCobro(cobro.id, { receptor }),
+    onSuccess: onListo,
+    onError,
+  });
+  return (
+    <div className="mt-1 flex items-center gap-2">
+      <span className="text-xs text-muted-foreground">Recibió:</span>
+      <Select value={cobro.receptor} disabled={guardar.isPending} onValueChange={(v) => guardar.mutate(v as Receptor)}>
+        <SelectTrigger className="h-7 w-auto text-xs" aria-label="Quién recibió la plata"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="vendedor">{vendedor ?? 'El vendedor'}</SelectItem>
+          <SelectItem value="empresa">Cuenta de la empresa</SelectItem>
+        </SelectContent>
+      </Select>
+    </div>
   );
 }
 

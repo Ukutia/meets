@@ -740,6 +740,25 @@ class UpdateFacturaEntrada(APIView):
             with transaction.atomic():
                 factura = Factura.objects.select_for_update().get(numero_factura=numero_factura)
 
+                # El número es la clave primaria: para cambiarlo se crea la factura con
+                # el número nuevo, se re-apuntan todas las filas que la referencian y
+                # se borra la anterior.
+                nuevo_numero = str(data.get('nuevo_numero') or '').strip()
+                if nuevo_numero and nuevo_numero != factura.numero_factura:
+                    if len(nuevo_numero) > 50:
+                        raise ValidationError('El número de factura es demasiado largo')
+                    if Factura.objects.filter(numero_factura=nuevo_numero).exists():
+                        raise ValidationError(f'Ya existe una factura con el número {nuevo_numero}')
+                    anterior = factura
+                    campos = {f.attname: getattr(anterior, f.attname) for f in Factura._meta.concrete_fields}
+                    campos['numero_factura'] = nuevo_numero
+                    factura = Factura.objects.create(**campos)
+                    for rel in Factura._meta.related_objects:
+                        if rel.one_to_many or rel.one_to_one:
+                            rel.related_model._default_manager.filter(
+                                **{rel.field.name: anterior.pk}).update(**{rel.field.name: factura.pk})
+                    anterior.delete()
+
                 # Metadatos no ligados a stock: siempre editables sin restricción.
                 proveedor_id = data.get('proveedor')
                 if proveedor_id:
