@@ -288,12 +288,13 @@ def compras_internas(mes, compras_rcv=()):
     mismo_mes = {'fecha__year': anio, 'fecha__month': m}
     docs, listado = [], []
     en_rcv = {d.factura_id for d in compras_rcv if d.factura_id}
+    gastos_en_rcv = {d.gasto_id for d in compras_rcv if d.gasto_id}
     descartadas = set()
     facturas = (Factura.objects.filter(Q(mes_f29=mes) | Q(**mismo_mes))
                 .select_related('proveedor').order_by('fecha', 'numero_factura'))
     for f in facturas:
         estado = estado_f29(f, mes)
-        listado.append({'id': f.pk, 'numero': f.numero_factura, 'proveedor': f.proveedor.nombre, 'fecha': f.fecha,
+        listado.append({'id': f.pk, 'clase': 'factura', 'numero': f.numero_factura, 'proveedor': f.proveedor.nombre, 'fecha': f.fecha,
                         'iva': f.iva, 'anticipo': f.anticipo_iva, 'total': f.total, 'estado': estado,
                         'mes_f29': f.mes_f29 or f.fecha.strftime('%Y-%m'),
                         'de_otro_mes': f.fecha.strftime('%Y-%m') != mes, 'en_rcv': f.pk in en_rcv})
@@ -305,9 +306,18 @@ def compras_internas(mes, compras_rcv=()):
     for n in NotaCredito.objects.filter(**mismo_mes).exclude(factura_id__in=descartadas).exclude(documentos_sii__operacion='compras'):
         docs.append(SimpleNamespace(tipo=61, iva=n.iva, neto=n.neto, exento=CERO, anticipo=CERO,
                                     credito_validado=True, anticipo_validado=True, interno=True))
-    for g in Gasto.objects.filter(con_factura=True, **mismo_mes).exclude(documentos_sii__operacion='compras'):
-        docs.append(SimpleNamespace(tipo=33, iva=g.iva, neto=g.neto, exento=CERO, anticipo=CERO,
-                                    credito_validado=True, anticipo_validado=True, interno=True))
+    # Los gastos con factura se tratan igual que una factura de compra: se postergan o excluyen.
+    for g in Gasto.objects.filter(Q(mes_f29=mes) | Q(**mismo_mes), con_factura=True).order_by('fecha', 'id'):
+        estado = estado_f29(g, mes)
+        listado.append({'id': str(g.pk), 'clase': 'gasto', 'numero': g.numero_documento or '—',
+                        'proveedor': g.proveedor or g.descripcion, 'fecha': g.fecha, 'iva': g.iva, 'anticipo': CERO,
+                        'total': g.total, 'estado': estado, 'mes_f29': g.mes_f29 or g.fecha.strftime('%Y-%m'),
+                        'de_otro_mes': g.fecha.strftime('%Y-%m') != mes, 'en_rcv': g.pk in gastos_en_rcv})
+        if estado != 'considerada':
+            descartadas.add(('gasto', g.pk))
+        elif g.pk not in gastos_en_rcv:
+            docs.append(SimpleNamespace(tipo=33, iva=g.iva, neto=g.neto, exento=CERO, anticipo=CERO,
+                                        credito_validado=True, anticipo_validado=True, interno=True))
     for d in docs:
         d.estado_sii = 'registrado'
     return docs, listado, descartadas
@@ -326,7 +336,8 @@ def propuesta_f29(mes, ventas_mes, compras, cierre, config):
     # Documentos de venta del período que no son de un pedido declarado este mes.
     fuera = [d for d in ventas_mes if d.pedido_id not in declarados]
     internas, facturas_mes, descartadas = compras_internas(mes, compras)
-    registradas = [d for d in compras if d.estado_sii == 'registrado' and d.factura_id not in descartadas] + internas
+    registradas = [d for d in compras if d.estado_sii == 'registrado' and d.factura_id not in descartadas
+                   and ('gasto', d.gasto_id) not in descartadas] + internas
     n_fact, d_fact = linea(ventas, (33, 34))
     n_bol, d_bol = linea(ventas, (39, 41))
     n_nd, d_nd = linea(ventas, (56,))

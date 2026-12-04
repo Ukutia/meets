@@ -8,7 +8,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import conciliacion as c
-from .models import CierreTributario, DocumentoTributario, Factura, Pedido, Periodo
+from .models import CierreTributario, DocumentoTributario, Factura, Gasto, Pedido, Periodo
 from .sii import json_seguro, validar_mes
 from .views_tesoreria import _error
 
@@ -20,10 +20,14 @@ class FacturaF29View(APIView):
     su stock ni sus pagos."""
     permission_classes = [IsAuthenticated]
 
+    modelo, no_encontrado = Factura, 'Factura no encontrada'
+
     def patch(self, request, pk):
-        factura = Factura.objects.filter(pk=pk).first()
+        factura = self.modelo.objects.filter(pk=pk).first()
         if not factura:
-            return _error('Factura no encontrada', 404)
+            return _error(self.no_encontrado, 404)
+        if self.modelo is Gasto and not factura.con_factura:
+            return _error('Solo un gasto con factura entra al F29')
         accion, mes = request.data.get('accion'), request.data.get('mes')
         try:
             validar_mes(mes)
@@ -42,6 +46,11 @@ class FacturaF29View(APIView):
         factura.save(update_fields=['excluir_f29', 'mes_f29'])
         return Response({'id': factura.pk, 'estado': c.estado_f29(factura, mes),
                          'mes_f29': factura.mes_f29 or factura.fecha.strftime('%Y-%m')})
+
+
+class GastoF29View(FacturaF29View):
+    """Igual que FacturaF29View, para un gasto con factura."""
+    modelo, no_encontrado = Gasto, 'Gasto no encontrado'
 
 
 class ConciliacionMesView(APIView):

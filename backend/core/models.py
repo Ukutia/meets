@@ -728,6 +728,11 @@ class Gasto(models.Model):
     numero_documento = models.CharField(max_length=40, blank=True, default='')
     movimiento = models.ForeignKey(MovimientoBancario, on_delete=models.SET_NULL, null=True, blank=True, related_name='gastos')
     comentario = models.TextField(blank=True, default='')
+    # Como las facturas de compra: mes del F29 (vacío = el de su fecha), si no es de la empresa
+    # y si ya se declaró en el cierre de mes. Solo aplica a gastos con factura.
+    mes_f29 = models.CharField(max_length=7, blank=True, default='', verbose_name="Mes de declaración F29")
+    excluir_f29 = models.BooleanField(default=False, verbose_name="No considerar en el F29")
+    declarada = models.BooleanField(default=False, verbose_name="Declarado en el F29")
     creado = models.DateTimeField(auto_now_add=True)
 
     class Meta:

@@ -359,6 +359,34 @@ class CierreComprasTests(BaseFinanzas):
         self.assertEqual(Factura.objects.get(pk="A2").mes_f29, "2026-11")
         self.assertEqual(Factura.objects.get(pk="A1").mes_f29, "")
 
+    def test_gasto_con_factura_se_declara_y_va_al_f29_como_una_compra(self):
+        from .conciliacion import compras_internas
+        from .models import Gasto
+        g = Gasto.objects.create(fecha="2026-10-07", descripcion="Arriendo", neto=Decimal("1000"), iva=Decimal("190"),
+                                 total=Decimal("1190"), con_factura=True, proveedor="Inmobiliaria", numero_documento="77")
+        Gasto.objects.create(fecha="2026-10-08", descripcion="Café", neto=Decimal("500"), total=Decimal("500"))
+        r = self.client.get(reverse("cierre_compras"), {"mes": "2026-10"})
+        self.assertEqual([x["id"] for x in r.json()["gastos"]], [g.id])  # el gasto sin factura no aparece
+
+        docs, listado, _ = compras_internas("2026-10")
+        fila = next(x for x in listado if x["clase"] == "gasto")
+        self.assertEqual((fila["id"], fila["estado"], fila["numero"]), (str(g.id), "considerada", "77"))
+        self.assertIn(Decimal("190"), [d.iva for d in docs])
+
+        # Pasar al mes siguiente desde Revisión tributaria lo saca del crédito de octubre.
+        r = self.client.patch(reverse("gasto_f29", args=[g.id]), {"accion": "postergar", "mes": "2026-10"}, format="json")
+        self.assertEqual(r.status_code, 200, r.content)
+        docs, listado, _ = compras_internas("2026-10")
+        self.assertEqual(next(x for x in listado if x["clase"] == "gasto")["estado"], "postergada")
+        self.assertNotIn(Decimal("190"), [d.iva for d in docs])
+        self.assertEqual(next(x for x in compras_internas("2026-11")[1] if x["clase"] == "gasto")["estado"], "considerada")
+
+        # Y en el cierre de noviembre se declara junto con las facturas.
+        r = self.client.post(reverse("cierre_declaracion_compras"), {"mes": "2026-11", "facturas": [], "gastos": [g.id]}, format="json")
+        self.assertEqual(r.status_code, 200, r.content)
+        g.refresh_from_db()
+        self.assertEqual((g.declarada, g.mes_f29), (True, "2026-11"))
+
     def test_rechaza_facturas_fuera_del_mes_y_se_puede_corregir(self):
         self.crear("B1", "2026-10-05")
         self.crear("B2", "2026-09-05")

@@ -373,7 +373,7 @@ export const updateConfiguracionContable = (data: {
 // --- Cierre de mes: ventas, cobros y documentos tributarios ---
 export const getVentasMes = (params: { mes: string; vendedor?: string; periodo?: number }) => api.get('/cierre/ventas/', { params });
 export const getComprasMes = (params: { mes: string; periodo?: number }) => api.get('/cierre/compras/', { params });
-export const declararCompras = (data: { mes: string; facturas: string[]; periodo?: number }) => api.post('/cierre/declaracion-compras/', data);
+export const declararCompras = (data: { mes: string; facturas: string[]; gastos: number[]; periodo?: number }) => api.post('/cierre/declaracion-compras/', data);
 export const declararMes = (data: { mes: string; pedidos: number[]; vendedor?: string; periodo?: number }) => api.post('/cierre/declaracion/', data);
 export const crearCobro =(data: Record<string, unknown> | FormData) => api.post('/cierre/cobros/', data, opcionesPara(data));
 export const actualizarCobro = (id: number, data: Record<string, unknown>) => api.patch(`/cierre/cobros/${id}/`, data);
@@ -404,8 +404,8 @@ export const sincronizarRCV = (mes: string) => api.post('/cierre/sii/sincronizar
 export const getConciliacionMes = (mes: string, periodo?: number) => api.get('/cierre/conciliacion/', { params: { mes, periodo } });
 export const guardarConciliacionMes = (data: Record<string, unknown>) => api.put('/cierre/conciliacion/', data);
 export type AccionFacturaF29 = 'considerar' | 'postergar' | 'excluir';
-export const accionFacturaF29 = (id: string, accion: AccionFacturaF29, mes: string) =>
-  api.patch(`/cierre/facturas/${encodeURIComponent(id)}/f29/`, { accion, mes });
+export const accionFacturaF29 = (id: string, accion: AccionFacturaF29, mes: string, clase: 'factura' | 'gasto' = 'factura') =>
+  api.patch(`/cierre/${clase === 'gasto' ? 'gastos' : 'facturas'}/${encodeURIComponent(id)}/f29/`, { accion, mes });
 export const getConciliacionDocumento = (id: number) => api.get(`/cierre/conciliacion/${id}/`);
 export const vincularDocumentoSII = (id: number, data: Record<string, unknown>) => api.patch(`/cierre/conciliacion/${id}/`, data);
 export const guardarFechaEntrega = (id: number, fecha_entrega: string | null) => api.patch(`/cierre/pedidos/${id}/entrega/`, { fecha_entrega });

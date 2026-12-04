@@ -30,7 +30,7 @@ from .sii_dte import emision as sii_emision
 from .sii_dte import envio as sii_envio
 from .contabilidad import factor_iva
 from .models import (CAF, MEDIOS_PAGO, TIPOS_DTE, Cobro, ConfiguracionContable, DetallePedido,
-                     DocumentoTributario, Factura, HistorialConciliacion, ImportacionSII, Pedido, Periodo, Vendedor)
+                     DocumentoTributario, Factura, Gasto, HistorialConciliacion, ImportacionSII, Pedido, Periodo, Vendedor)
 from .views_tesoreria import _decimal, _error
 
 ZONA = ZoneInfo('America/Santiago')
@@ -337,16 +337,17 @@ class DeclaracionMesView(APIView):
                          'mes_siguiente': siguiente.strftime('%Y-%m')})
 
 
-def _facturas_del_mes(mes, inicio, fin):
-    """Facturas de compra que se consideran para declarar en el mes: las que ya
-    quedaron en él (mes_f29), las de su fecha dentro del período y las que se
-    difirieron desde él a un mes posterior. Misma lógica que los pedidos."""
+def _facturas_del_mes(mes, inicio, fin, modelo=Factura):
+    """Facturas de compra (o gastos con factura) que se consideran para declarar en
+    el mes: las que ya quedaron en él (mes_f29), las de su fecha dentro del período y
+    las que se difirieron desde él a un mes posterior. Misma lógica que los pedidos."""
     mes_txt = mes.strftime('%Y-%m')
     if inicio >= fin:
-        return Factura.objects.none()
-    return Factura.objects.filter(
+        return modelo.objects.none()
+    qs = modelo.objects.filter(
         Q(mes_f29=mes_txt) | Q(mes_f29='', fecha__gte=inicio.date(), fecha__lt=fin.date())
-        | Q(mes_f29__gt=mes_txt, fecha__lt=fin.date())).select_related('proveedor')
+        | Q(mes_f29__gt=mes_txt, fecha__lt=fin.date()))
+    return qs.filter(con_factura=True) if modelo is Gasto else qs.select_related('proveedor')
 
 
 def _declaracion_factura(f, mes):
@@ -377,7 +378,11 @@ class ComprasMesView(APIView):
         filas = [{'numero_factura': f.numero_factura, 'iva': f.iva, 'anticipo_iva': f.anticipo_iva,
                   'declaracion': _declaracion_factura(f, mes)}
                  for f in _facturas_del_mes(mes, inicio, fin).order_by('fecha', 'numero_factura')]
-        return Response({'mes': mes.strftime('%Y-%m'), 'facturas': filas})
+        gastos = [{'id': g.pk, 'fecha': g.fecha, 'descripcion': g.descripcion, 'proveedor': g.proveedor,
+                   'numero_documento': g.numero_documento, 'total': g.total, 'iva': g.iva,
+                   'declaracion': _declaracion_factura(g, mes)}
+                  for g in _facturas_del_mes(mes, inicio, fin, Gasto).order_by('fecha', 'id')]
+        return Response({'mes': mes.strftime('%Y-%m'), 'facturas': filas, 'gastos': gastos})
 
 
 class DeclaracionComprasView(APIView):
@@ -391,21 +396,28 @@ class DeclaracionComprasView(APIView):
             mes, inicio, fin, _ = _alcance(request.data)
         except ValueError as e:
             return _error(str(e))
-        ids = {str(i) for i in request.data.get('facturas') or []}
+        ids = {('f', str(i)) for i in request.data.get('facturas') or []}
+        try:
+            ids |= {('g', int(i)) for i in request.data.get('gastos') or []}
+        except (TypeError, ValueError):
+            return _error('Gastos inválidos')
         mes_txt, siguiente = mes.strftime('%Y-%m'), _mes_siguiente(mes).strftime('%Y-%m')
         with transaction.atomic():
-            candidatas = [f for f in _facturas_del_mes(mes, inicio, fin).select_for_update(of=('self',))
+            candidatas = [(('f', f.pk), f) for f in _facturas_del_mes(mes, inicio, fin).select_for_update(of=('self',))
                           if _declaracion_factura(f, mes)['editable']]
-            fuera = ids - {f.numero_factura for f in candidatas}
+            candidatas += [(('g', g.pk), g) for g in _facturas_del_mes(mes, inicio, fin, Gasto).select_for_update()
+                           if _declaracion_factura(g, mes)['editable']]
+            fuera = ids - {clave for clave, _ in candidatas}
             if fuera:
-                return _error(f'Estas facturas no se pueden declarar en el mes: {", ".join(sorted(fuera))}')
-            for f in candidatas:
-                if f.numero_factura in ids:
+                return _error('Estos documentos no se pueden declarar en el mes: '
+                              + ', '.join(f'{"factura" if c == "f" else "gasto"} {i}' for c, i in sorted(fuera, key=str)))
+            for clave, f in candidatas:
+                if clave in ids:
                     f.mes_f29, f.declarada = ('' if f.fecha.strftime('%Y-%m') == mes_txt else mes_txt), True
                 else:
                     f.mes_f29, f.declarada = siguiente, False
                 f.save(update_fields=['mes_f29', 'declarada'])
-        declaradas = len([f for f in candidatas if f.numero_factura in ids])
+        declaradas = len([1 for clave, _ in candidatas if clave in ids])
         return Response({'declaradas': declaradas, 'diferidas': len(candidatas) - declaradas, 'mes_siguiente': siguiente})
 
 

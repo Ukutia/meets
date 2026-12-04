@@ -97,6 +97,7 @@ urlpatterns = [
     path('cierre/conciliacion/', conciliacion.ConciliacionMesView.as_view(), name='conciliacion_mes'),
     path('cierre/conciliacion/<int:pk>/', conciliacion.ConciliacionDocumentoView.as_view(), name='conciliacion_documento'),
     path('cierre/facturas/<path:pk>/f29/', conciliacion.FacturaF29View.as_view(), name='factura_f29'),
+    path('cierre/gastos/<int:pk>/f29/', conciliacion.GastoF29View.as_view(), name='gasto_f29'),
     path('cierre/pedidos/<int:pk>/entrega/', conciliacion.FechaEntregaView.as_view(), name='fecha_entrega'),
     path('cierre/pedidos/<int:pk>/emitir-boleta/', cierre.EmitirBoletaView.as_view(), name='emitir_boleta'),
     path('cierre/sii/caf/', cierre.CAFView.as_view(), name='sii_caf'),

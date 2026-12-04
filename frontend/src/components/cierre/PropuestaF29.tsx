@@ -7,7 +7,7 @@ import { accionFacturaF29, type AccionFacturaF29 } from '@/services/api';
 type Num = string | number;
 interface Linea { cantidad: number; monto: Num }
 interface FacturaCompra {
-  id: string; numero: string; proveedor: string; fecha: string; iva: Num; anticipo: Num; total: Num;
+  id: string; clase: 'factura' | 'gasto'; numero: string; proveedor: string; fecha: string; iva: Num; anticipo: Num; total: Num;
   estado: 'considerada' | 'postergada' | 'excluida'; mes_f29: string; de_otro_mes: boolean; en_rcv: boolean;
 }
 export interface F29 {
@@ -46,7 +46,7 @@ export function PropuestaF29({ f29, mes }: { f29: F29; mes: string }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const cambiar = useMutation({
-    mutationFn: ({ id, accion }: { id: string; accion: AccionFacturaF29 }) => accionFacturaF29(id, accion, mes),
+    mutationFn: ({ id, accion, clase }: { id: string; accion: AccionFacturaF29; clase: FacturaCompra['clase'] }) => accionFacturaF29(id, accion, mes, clase),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['conciliacion'] }); qc.invalidateQueries({ queryKey: ['contabilidad'] }); },
     onError: (e: { response?: { data?: { error?: string } } }) =>
       toast({ title: 'No se pudo actualizar la factura', description: e.response?.data?.error, variant: 'destructive' }),
@@ -105,7 +105,7 @@ export function PropuestaF29({ f29, mes }: { f29: F29; mes: string }) {
     </div>
     <details className="rounded border p-3 text-sm" open={fuera > 0}>
       <summary className="cursor-pointer font-medium">
-        Facturas de compra del mes ({f29.facturas_compra.length - fuera} consideradas
+        Facturas de compra y gastos con factura del mes ({f29.facturas_compra.length - fuera} considerados
         {postergadas ? ` · ${postergadas} al mes siguiente` : ''}{excluidas ? ` · ${excluidas} no son de la empresa` : ''})
       </summary>
       <p className="text-xs text-muted-foreground my-2">
@@ -113,9 +113,9 @@ export function PropuestaF29({ f29, mes }: { f29: F29; mes: string }) {
         La factura no se borra ni cambia: solo se mueve su crédito y su anticipo en el F29.
       </p>
       <div className="space-y-1">
-        {f29.facturas_compra.map((f) => <div key={f.id} className={`flex flex-wrap items-center justify-between gap-2 rounded border px-2 py-1 ${f.estado !== 'considerada' ? 'opacity-70' : ''}`}>
+        {f29.facturas_compra.map((f) => <div key={`${f.clase}-${f.id}`} className={`flex flex-wrap items-center justify-between gap-2 rounded border px-2 py-1 ${f.estado !== 'considerada' ? 'opacity-70' : ''}`}>
           <span>
-            <span className={f.estado === 'excluida' ? 'line-through' : ''}>N° {f.numero} · {f.proveedor} · {f.fecha}</span>
+            <span className={f.estado === 'excluida' ? 'line-through' : ''}>{f.clase === 'gasto' ? 'Gasto · ' : ''}N° {f.numero} · {f.proveedor} · {f.fecha}</span>
             <span className="block text-xs text-muted-foreground">
               IVA {formatCLP(f.iva)}{n(f.anticipo) ? ` · Anticipo ${formatCLP(f.anticipo)}` : ''}{f.en_rcv ? ' · en RCV' : ''}
               {f.de_otro_mes && f.estado === 'considerada' && ' · viene de un mes anterior'}
@@ -125,12 +125,12 @@ export function PropuestaF29({ f29, mes }: { f29: F29; mes: string }) {
           </span>
           <span className="flex gap-1">
             {f.estado === 'considerada' ? <>
-              <Button size="sm" variant="outline" disabled={cambiar.isPending} onClick={() => cambiar.mutate({ id: f.id, accion: 'postergar' })}>Pasar al mes siguiente</Button>
-              <Button size="sm" variant="outline" disabled={cambiar.isPending} onClick={() => cambiar.mutate({ id: f.id, accion: 'excluir' })}>No es mía</Button>
-            </> : <Button size="sm" disabled={cambiar.isPending} onClick={() => cambiar.mutate({ id: f.id, accion: 'considerar' })}>Considerar este mes</Button>}
+              <Button size="sm" variant="outline" disabled={cambiar.isPending} onClick={() => cambiar.mutate({ id: f.id, accion: 'postergar', clase: f.clase })}>Pasar al mes siguiente</Button>
+              <Button size="sm" variant="outline" disabled={cambiar.isPending} onClick={() => cambiar.mutate({ id: f.id, accion: 'excluir', clase: f.clase })}>No es mía</Button>
+            </> : <Button size="sm" disabled={cambiar.isPending} onClick={() => cambiar.mutate({ id: f.id, accion: 'considerar', clase: f.clase })}>Considerar este mes</Button>}
           </span>
         </div>)}
-        {!f29.facturas_compra.length && <p className="text-xs text-muted-foreground">No hay facturas de compra en este mes.</p>}
+        {!f29.facturas_compra.length && <p className="text-xs text-muted-foreground">No hay facturas de compra ni gastos con factura en este mes.</p>}
       </div>
     </details>
     <div className="flex justify-between items-center rounded border-2 border-sky-300 bg-sky-50 dark:bg-sky-950/50 px-3 py-2 font-bold">
