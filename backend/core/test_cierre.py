@@ -275,6 +275,16 @@ class ImportacionSIITests(CierreBase):
         self.assertEqual(r.json()["actualizados"], 2)
         self.assertEqual(DocumentoTributario.objects.count(), 2)
 
+    def test_documento_manual_se_borra_aunque_tenga_historial(self):
+        r = self.client.post(reverse("cierre_documentos"), {
+            "pedido": self.pedido.id, "tipo": 39, "folio": 10,
+            "fecha_emision": self.fecha.isoformat(), "total": "119"}, format="json")
+        self.assertEqual(r.status_code, 201, r.content)
+        doc = DocumentoTributario.objects.get(pk=r.json()["id"])
+        self.assertTrue(doc.historial_conciliacion.exists())
+        self.assertEqual(self.client.delete(reverse("cierre_documento", args=[doc.id])).status_code, 204)
+        self.assertFalse(DocumentoTributario.objects.filter(pk=doc.pk).exists())
+
     def test_documento_del_sii_no_se_borra(self):
         f = self.fecha.strftime("%d/%m/%Y")
         self.client.post(reverse("cierre_sii"), {"archivo": csv(

@@ -9,6 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useToast } from '@/hooks/use-toast';
 import { actualizarDocumento, getConexionSII, getImportacionesSII, importarArchivoSII, probarConexionSII, sincronizarRCV } from '@/services/api';
 import { formatCLP, formatFecha } from '@/lib/utils';
+import { EmisionSII } from './EmisionSII';
 import { TIPOS_DOCUMENTO, type DocumentoCierre, type PedidoCierre } from '@/lib/cierre';
 
 interface Importacion {
@@ -64,6 +65,7 @@ export function DocumentosSII({ mes, pedidos, sinPedido }: { mes: string; pedido
 
   return (
     <div className="space-y-4">
+      <EmisionSII />
       <SincronizarSII mes={mes} onImportado={setUltima} />
 
       <Card>

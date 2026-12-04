@@ -7,3 +7,4 @@ class CoreConfig(AppConfig):
 
     def ready(self):
         from . import cobros  # noqa: F401  (registra las señales del cobro automático)
+        from . import boletas  # noqa: F401  (emisión automática de boletas al quedar Pagado)

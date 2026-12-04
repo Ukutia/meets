@@ -27,3 +27,15 @@ admin.site.register(models.MovimientoCaja)
 admin.site.register(models.ComentarioCaja)
 admin.site.register(models.CierreCaja)
 admin.site.register(models.DescarteCaja)
+
+
+@admin.register(models.ConfiguracionContable)
+class ConfiguracionContableAdmin(admin.ModelAdmin):
+    """Fila única: RUT, razón social, giro, dirección y resolución SII del emisor."""
+
+
+@admin.register(models.CAF)
+class CAFAdmin(admin.ModelAdmin):
+    list_display = ('tipo', 'ambiente', 'desde', 'hasta', 'siguiente', 'fecha_autorizacion')
+    exclude = ('xml_cifrado',)  # trae la llave privada de los folios
+    readonly_fields = ('tipo', 'ambiente', 'rut_emisor', 'desde', 'hasta', 'fecha_autorizacion', 'usuario')

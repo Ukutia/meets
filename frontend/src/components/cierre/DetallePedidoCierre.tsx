@@ -161,7 +161,7 @@ export function DetallePedidoCierre({ pedido, receptorPorDefecto, emision, onClo
                 <div>
                   <p className="font-medium tabular-nums">{formatCLP(c.monto)} · {MEDIOS_PAGO.find((m) => m.value === c.medio)?.label}</p>
                   <p className="text-xs text-muted-foreground">
-                    {formatFecha(c.fecha)} · recibió {c.receptor === 'empresa' ? 'la empresa' : (c.vendedor_nombre ?? 'el vendedor')}
+                    {formatFecha(c.fecha)} · recibió {c.receptor === 'empresa' ? 'la empresa' : c.receptor === 'agrotrader' ? 'AgroTrader' : (c.vendedor_nombre ?? 'el vendedor')}
                     {c.usuario && ` · registró ${c.usuario}`}
                   </p>
                   {!c.automatico && (
@@ -201,6 +201,7 @@ export function DetallePedidoCierre({ pedido, receptorPorDefecto, emision, onClo
                       <SelectContent>
                         <SelectItem value="vendedor">{pedido.vendedor?.nombre ?? 'El vendedor'}</SelectItem>
                         <SelectItem value="empresa">Cuenta de la empresa</SelectItem>
+          <SelectItem value="agrotrader">AgroTrader</SelectItem>
                       </SelectContent>
                     </Select></div>
                 </div>
@@ -252,7 +253,7 @@ export function DetallePedidoCierre({ pedido, receptorPorDefecto, emision, onClo
                     </div>
                   )}
                 </div>
-                {!(d.origen === 'openfactura' && d.ambiente === 'produccion') && (
+                {!(['openfactura', 'sii_directo'].includes(d.origen) && d.ambiente === 'produccion') && (
                 <Button variant="ghost" size="icon" aria-label={d.origen === 'sii' ? 'Desasociar' : 'Borrar documento'}
                   onClick={() => confirm({
                     title: d.origen === 'sii' ? 'Desasociar documento' : 'Borrar documento',
@@ -270,7 +271,15 @@ export function DetallePedidoCierre({ pedido, receptorPorDefecto, emision, onClo
               <div className="rounded-md border p-3 space-y-2 bg-primary/5">
                 {emision.ambiente === 'pruebas' && (
                   <p className="text-xs text-sky-700 dark:text-sky-400">
-                    Ambiente de pruebas de OpenFactura: la boleta no llega al SII ni tiene validez tributaria.
+                    Ambiente de pruebas (certificación del SII): la boleta no tiene validez tributaria.
+                  </p>
+                )}
+                {pedido.boleta_automatica?.estado === 'pendiente' && (
+                  <p className="text-xs text-muted-foreground">Emitiendo la boleta automáticamente… actualiza en unos segundos.</p>
+                )}
+                {pedido.boleta_automatica?.estado === 'error' && (
+                  <p className="text-xs text-destructive">
+                    La emisión automática falló ({pedido.boleta_automatica.intentos} {pedido.boleta_automatica.intentos === 1 ? 'intento' : 'intentos'}): {pedido.boleta_automatica.error}
                   </p>
                 )}
                 {!puedeEmitir && <p className="text-xs text-muted-foreground">Primero pesa todos los productos (pedido Preparado o Pagado).</p>}
@@ -331,6 +340,7 @@ function EditarReceptor({ cobro, vendedor, onListo, onError }: {
         <SelectContent>
           <SelectItem value="vendedor">{vendedor ?? 'El vendedor'}</SelectItem>
           <SelectItem value="empresa">Cuenta de la empresa</SelectItem>
+          <SelectItem value="agrotrader">AgroTrader</SelectItem>
         </SelectContent>
       </Select>
     </div>
@@ -361,6 +371,7 @@ function ConfirmarCobro({ cobro, vendedor, onListo, onError }: {
         <SelectContent>
           <SelectItem value="vendedor">{vendedor ?? 'El vendedor'}</SelectItem>
           <SelectItem value="empresa">Cuenta de la empresa</SelectItem>
+          <SelectItem value="agrotrader">AgroTrader</SelectItem>
         </SelectContent>
       </Select>
       <Button size="sm" className="h-8" disabled={guardar.isPending || !datos.fecha} onClick={() => guardar.mutate()}>Confirmar</Button>

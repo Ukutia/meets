@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as XLSX from 'xlsx';
 import { AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown, CalendarCheck, Download, FileWarning, HandCoins, Receipt, Search, TrendingUp, Wallet } from 'lucide-react';
@@ -131,8 +131,19 @@ export default function CierreMes() {
   }, [pedidosSeleccionados]);
   const visiblesEditables = pedidos.filter((p) => p.declaracion.editable);
   const visiblesSeleccionados = visiblesEditables.filter((p) => selectedIds.includes(p.id)).length;
-  const toggleSeleccion = (id: number) => {
-    setSelectedIds((ids) => ids.includes(id) ? ids.filter((i) => i !== id) : [...ids, id]);
+  const ultimoMarcado = useRef<number | null>(null);
+  // Con Mayús se marca (o desmarca) todo el tramo entre el último pedido tocado y este.
+  const toggleSeleccion = (id: number, conMayus = false) => {
+    const marcar = !selectedIds.includes(id);
+    const desde = ultimoMarcado.current === null ? -1 : visiblesEditables.findIndex((p) => p.id === ultimoMarcado.current);
+    const hasta = visiblesEditables.findIndex((p) => p.id === id);
+    ultimoMarcado.current = id;
+    if (conMayus && desde >= 0 && hasta >= 0) {
+      const tramo = visiblesEditables.slice(Math.min(desde, hasta), Math.max(desde, hasta) + 1).map((p) => p.id);
+      setSelectedIds((ids) => marcar ? [...new Set([...ids, ...tramo])] : ids.filter((i) => !tramo.includes(i)));
+      return;
+    }
+    setSelectedIds((ids) => marcar ? [...ids, id] : ids.filter((i) => i !== id));
   };
   const toggleVisibles = (marcar: boolean) => {
     const visibles = visiblesEditables.map((p) => p.id);
@@ -174,7 +185,7 @@ export default function CierreMes() {
     const cobros = data.pedidos.flatMap((p) => p.cobros.map((c) => ({
       'Pedido': p.id, 'Cliente': p.cliente.nombre, 'Fecha cobro': formatFecha(c.fecha), 'Monto': Number(c.monto),
       'Medio': MEDIOS_PAGO.find((m) => m.value === c.medio)?.label ?? c.medio,
-      'Recibió': c.receptor === 'empresa' ? 'Cuenta de la empresa' : c.vendedor_nombre ?? '',
+      'Recibió': c.receptor === 'empresa' ? 'Cuenta de la empresa' : c.receptor === 'agrotrader' ? 'AgroTrader' : c.vendedor_nombre ?? '',
       'Desde cartola': c.desde_banco ? 'Sí' : 'No', 'Por confirmar': c.automatico ? 'Sí' : 'No', 'Comentario': c.comentario,
     })));
     const r = data.resumen;
@@ -334,7 +345,7 @@ export default function CierreMes() {
                     {pedidos.length === 0 ? (
                       <TableRow><TableCell colSpan={8} className="h-20 text-center text-muted-foreground">No hay ventas con este filtro</TableCell></TableRow>
                     ) : pedidos.map((p) => <FilaPedido key={p.id} p={p} seleccionado={selectedIds.includes(p.id)}
-                      onSeleccionar={() => toggleSeleccion(p.id)} onClick={() => setSeleccionado(p.id)} />)}
+                      onSeleccionar={(mayus) => toggleSeleccion(p.id, mayus)} onClick={() => setSeleccionado(p.id)} />)}
                   </TableBody>
                 </Table>
               </div>
@@ -431,14 +442,15 @@ function CabeceraOrden({ campo, orden, onOrdenar, className, children }: {
 }
 
 function FilaPedido({ p, seleccionado, onSeleccionar, onClick }: {
-  p: PedidoCierre; seleccionado: boolean; onSeleccionar: () => void; onClick: () => void;
+  p: PedidoCierre; seleccionado: boolean; onSeleccionar: (conMayus: boolean) => void; onClick: () => void;
 }) {
+  const mayus = useRef(false);
   return (
     <TableRow className={cn('cursor-pointer', !p.declaracion.editable && 'opacity-60')}
       data-state={seleccionado && p.declaracion.editable ? 'selected' : undefined} onClick={onClick}>
-      <TableCell onClick={(e) => e.stopPropagation()}>
+      <TableCell onClick={(e) => e.stopPropagation()} onClickCapture={(e) => { mayus.current = e.shiftKey; }}>
         <Checkbox aria-label={`Declarar pedido #${p.id}`} checked={seleccionado && p.declaracion.editable}
-          disabled={!p.declaracion.editable} onCheckedChange={onSeleccionar} />
+          disabled={!p.declaracion.editable} onCheckedChange={() => onSeleccionar(mayus.current)} />
       </TableCell>
       <TableCell>
         <p className="font-medium">#{p.id}</p>

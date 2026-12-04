@@ -11,3 +11,5 @@ djangorestframework-simplejwt
 anthropic
 cryptography
 lxml
+reportlab
+pdf417gen

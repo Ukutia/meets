@@ -8,14 +8,12 @@ Tres cosas distintas que nunca se dan por hechas una a partir de otra:
   boletas se pueden emitir desde aquí con OpenFactura; las del ambiente de
   pruebas se muestran pero no cuentan.
 """
-import base64
 import hashlib
 import json
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
 
-from django.core.files.base import ContentFile
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import IntegrityError, transaction
 from django.db.models import Prefetch, Q
@@ -24,10 +22,14 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import openfactura, sii
+from . import boletas, openfactura, sii
+from .boletas import dte_boleta  # noqa: F401  (compatibilidad)
 from .sii_dte import SIIError, auth, certificado, rcv
+from .sii_dte import caf as sii_caf
+from .sii_dte import emision as sii_emision
+from .sii_dte import envio as sii_envio
 from .contabilidad import factor_iva
-from .models import (MEDIOS_PAGO, TIPOS_DTE, Cobro, ConfiguracionContable, DetallePedido,
+from .models import (CAF, MEDIOS_PAGO, TIPOS_DTE, Cobro, ConfiguracionContable, DetallePedido,
                      DocumentoTributario, ImportacionSII, Pedido, Periodo, Vendedor)
 from .views_tesoreria import _decimal, _error
 
@@ -199,6 +201,8 @@ class VentasMesView(APIView):
                 conteo['cobros_por_confirmar'] += 1
             if motivo:
                 alertas.append(motivo)
+            if p.boleta_estado == 'error':
+                alertas.append(f'La boleta automática no se emitió: {p.boleta_error}')
             if any(l.total_costo == 0 for l in lineas):
                 alertas.append('Hay productos sin costo')
 
@@ -214,6 +218,8 @@ class VentasMesView(APIView):
                 'cobrado': cobrado, 'saldo': max(total - cobrado, Decimal('0')), 'estado_cobro': est_cobro,
                 'estado_tributario': est_trib, 'alertas': alertas, 'observaciones': p.observaciones,
                 'declaracion': declaracion,
+                'boleta_automatica': {'estado': p.boleta_estado, 'error': p.boleta_error,
+                                      'intentos': p.boleta_intentos},
                 'lineas': [{
                     'id': l.id, 'producto': l.producto.nombre, 'kilos': l.cantidad_kilos,
                     'unidades': l.cantidad_unidades, 'venta_por_unidad': l.producto.venta_por_unidad,
@@ -274,7 +280,8 @@ class VentasMesView(APIView):
             cobros_mes = cobros_mes.filter(pedido__vendedor_id=vendedor_id)
         recibido = {}
         for c in cobros_mes.select_related('vendedor'):
-            clave = 'Cuenta de la empresa' if c.receptor == 'empresa' else (c.vendedor.nombre if c.vendedor else 'Sin indicar')
+            clave = ('Cuenta de la empresa' if c.receptor == 'empresa' else 'AgroTrader' if c.receptor == 'agrotrader'
+                     else (c.vendedor.nombre if c.vendedor else 'Sin indicar'))
             recibido[clave] = recibido.get(clave, Decimal('0')) + c.monto
 
         config = ConfiguracionContable.actual()
@@ -289,7 +296,8 @@ class VentasMesView(APIView):
             'pedidos': filas,
             'documentos_sin_pedido': sin_pedido,
             'config': {'tasa_iva': config.tasa_iva, 'receptor_cobro': config.receptor_cobro,
-                       'emision': {'habilitada': openfactura.habilitada(), 'ambiente': openfactura.ambiente()}},
+                       'emision': {'habilitada': boletas.habilitada(), 'ambiente': boletas.ambiente_documento(),
+                                   'proveedor': boletas.proveedor()}},
         })
 
 
@@ -337,7 +345,7 @@ def _datos_cobro(data, actual=None):
             raise ValueError('Medio de pago inválido')
         datos['medio'] = data['medio']
     if 'receptor' in data:
-        if data['receptor'] not in ('vendedor', 'empresa'):
+        if data['receptor'] not in ('vendedor', 'empresa', 'agrotrader'):
             raise ValueError('Receptor inválido')
         datos['receptor'] = data['receptor']
     if 'vendedor' in data:
@@ -390,7 +398,7 @@ class CobroDetailView(APIView):
             datos = _datos_cobro(request.data, actual=cobro)
         except ValueError as e:
             return _error(str(e))
-        if datos.get('receptor') == 'empresa':
+        if datos.get('receptor') in ('empresa', 'agrotrader'):
             datos['vendedor'] = None
         elif datos.get('receptor') == 'vendedor' and 'vendedor' not in datos and not cobro.vendedor_id:
             datos['vendedor'] = cobro.pedido.vendedor
@@ -534,11 +542,15 @@ class DocumentoDetailView(APIView):
             return _error('Documento no encontrado', status.HTTP_404_NOT_FOUND)
         if doc.origen == 'sii':
             return _error('Este documento viene del SII; no se puede borrar, solo desasociar del pedido')
-        if doc.origen == 'openfactura' and doc.ambiente == 'produccion':
+        if doc.origen in ('openfactura', 'sii_directo') and doc.ambiente == 'produccion':
             return _error('Esta boleta ya fue emitida en el SII; para anularla hay que emitir una nota de crédito')
-        if doc.historial_conciliacion.exists():
+        # Un documento manual es solo lo que alguien tipeó (si el SII lo confirma,
+        # la importación lo pasa a origen 'sii'): se borra junto con su historial.
+        if doc.origen != 'manual' and doc.historial_conciliacion.exists():
             return _error('Este documento tiene historial de conciliación; conserva la auditoría y desvincúlalo para corregir la asociación')
-        doc.delete()
+        with transaction.atomic():
+            doc.historial_conciliacion.all().delete()
+            doc.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -682,116 +694,138 @@ class SincronizarRCVView(APIView):
         return Response({'mes': mes, 'secciones': resultados})
 
 
-def _rut_sii(rut):
-    """'76.123.456-7' -> '76123456-7' (formato que espera el SII)."""
-    limpio = sii.normalizar_rut(rut)
-    return f'{limpio[:-1]}-{limpio[-1]}' if len(limpio) > 1 else ''
-
-
-def dte_boleta(pedido, iva_rate):
-    """Arma la boleta (DTE 39) de un pedido. Cada producto va como una línea de
-    cantidad 1 con su monto final, y el peso en el nombre: así el monto de cada
-    línea es exactamente lo que se cobró (precio por kilo y descuentos ya
-    aplicados), sin diferencias de redondeo."""
-    lineas = [l for l in pedido.detalles.all() if l.estado != 'Cancelado']
-    if not lineas:
-        raise ValueError('El pedido no tiene productos')
-    detalle = []
-    for i, l in enumerate(lineas, start=1):
-        monto = int(Decimal(l.total_venta).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
-        if monto <= 0:
-            raise ValueError(f'"{l.producto.nombre}" no tiene monto: pesa el producto antes de emitir')
-        cantidad = (f'{int(l.cantidad_unidades)} u.' if l.producto.venta_por_unidad and l.cantidad_unidades
-                    else f'{Decimal(l.cantidad_kilos).normalize():f} kg'.replace('.', ','))
-        detalle.append({'NroLinDet': i, 'NmbItem': f'{l.producto.nombre} ({cantidad})'[:80],
-                        'QtyItem': 1, 'PrcItem': monto, 'MontoItem': monto})
-    total = sum(d['MontoItem'] for d in detalle)
-    if abs(total - pedido.total) > TOLERANCIA:
-        raise ValueError(f'Las líneas suman {total} y el pedido dice {pedido.total:.0f}; revisa el pedido')
-    neto = int((Decimal(total) / iva_rate).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
-
-    rut = _rut_sii(pedido.cliente.rut)
-    receptor = {'RUTRecep': rut or '66666666-6'}
-    if rut and (pedido.cliente.razon_social or pedido.cliente.nombre):
-        receptor['RznSocRecep'] = (pedido.cliente.razon_social or pedido.cliente.nombre)[:100]
-    return {
-        'Encabezado': {
-            # IndServicio 3: boleta de ventas y servicios.
-            'IdDoc': {'TipoDTE': 39, 'Folio': 0, 'FchEmis': date.today().isoformat(), 'IndServicio': 3},
-            'Emisor': openfactura.emisor_boleta(),
-            'Receptor': receptor,
-            'Totales': {'MntNeto': neto, 'IVA': total - neto, 'MntTotal': total},
-        },
-        'Detalle': detalle,
-    }
-
-
 class EmitirBoletaView(APIView):
     """POST: emite la boleta electrónica del pedido en OpenFactura y la registra
-    como documento con su PDF. Un pedido emite una sola boleta: la clave de
+    como documento con su PDF (también sirve para reintentar una emisión
+    automática que falló). Un pedido emite una sola boleta: la clave de
     idempotencia hace que un reintento devuelva la misma en vez de otra."""
     permission_classes = [IsAuthenticated]
 
     def post(self, request, pk):
-        if not openfactura.habilitada():
-            return _error('La emisión de boletas no está configurada (falta OPENFACTURA_API_KEY)')
-        pedido = (Pedido.objects.filter(pk=pk).select_related('cliente')
-                  .prefetch_related(Prefetch('detalles', queryset=DetallePedido.objects.select_related('producto')))
-                  .first())
+        pedido = boletas._cargar(pk)
         if not pedido or pedido.estado == 'Anulado':
             return _error('Pedido no encontrado o anulado', status.HTTP_404_NOT_FOUND)
-        if pedido.estado not in ('Preparado', 'Pagado'):
-            return _error('Solo se emite la boleta de un pedido Preparado o Pagado (con todo pesado)')
-        ambiente = openfactura.ambiente()
-        previos = pedido.documentos.filter(tipo__in=TIPOS_VENTA, ambiente=ambiente)
-        if previos.exists():
-            d = previos.first()
-            return _error(f'El pedido ya tiene {NOMBRE_TIPO[d.tipo].lower()} N° {d.folio}')
+        previo = boletas.documento_previo(pedido)
+        if previo:
+            return _error(f'El pedido ya tiene {NOMBRE_TIPO[previo.tipo].lower()} N° {previo.folio}')
         try:
-            dte = dte_boleta(pedido, factor_iva())
-            clave = f'meatme-{pedido.pk}-{int(pedido.fecha.timestamp())}-39'
-            r = openfactura.emitir(dte, clave)
-        except ValueError as e:
-            return _error(str(e))
-        except openfactura.OpenFacturaError as e:
-            return _error(f'OpenFactura: {e}', status.HTTP_502_BAD_GATEWAY)
-
-        totales = dte['Encabezado']['Totales']
-        doc = DocumentoTributario(
-            tipo=39, folio=r['folio'], fecha_emision=date.fromisoformat(dte['Encabezado']['IdDoc']['FchEmis']),
-            rut_emisor=ConfiguracionContable.actual().rut_empresa,
-            pedido=pedido, rut_receptor=dte['Encabezado']['Receptor']['RUTRecep'],
-            razon_social=dte['Encabezado']['Receptor'].get('RznSocRecep', ''),
-            neto=totales['MntNeto'], iva=totales['IVA'], total=totales['MntTotal'],
-            origen='openfactura', ambiente=ambiente, token=r['token'], usuario=request.user,
-            comentario='; '.join(f'{k}: {v}' for w in r['advertencias'] for k, v in w.items()),
-        )
-        if r['pdf']:
-            doc.pdf.save(f'boleta-{r["folio"]}.pdf', ContentFile(base64.b64decode(r['pdf'])), save=False)
-        try:
-            doc.estado_sii = openfactura.estado(r['token'])
-        except openfactura.OpenFacturaError:
-            pass  # se puede consultar después
-        try:
-            doc.save()
-        except IntegrityError:
-            # Ya estaba registrada (reintento que recuperó el mismo folio).
-            doc = DocumentoTributario.objects.get(tipo=39, folio=r['folio'], ambiente=ambiente, operacion='ventas',
-                                                 rut_emisor=ConfiguracionContable.actual().rut_empresa)
+            doc = boletas.emitir_boleta_pedido(pedido, usuario=request.user)
+        except boletas.EmisionError as e:
+            return _error(str(e), status.HTTP_400_BAD_REQUEST if e.datos else status.HTTP_502_BAD_GATEWAY)
         return Response(_documento_json(doc), status=status.HTTP_201_CREATED)
 
 
 class EstadoDocumentoView(APIView):
-    """POST: consulta en OpenFactura el estado del documento ante el SII."""
+    """POST: consulta el estado del documento ante el SII (OpenFactura o envío
+    directo; si el envío directo nunca salió, lo reenvía)."""
     permission_classes = [IsAuthenticated]
 
     def post(self, request, pk):
-        doc = DocumentoTributario.objects.filter(pk=pk, origen='openfactura').first()
+        doc = DocumentoTributario.objects.filter(pk=pk, origen__in=['openfactura', 'sii_directo']).first()
         if not doc:
             return _error('Documento no encontrado', status.HTTP_404_NOT_FOUND)
+        if doc.origen == 'sii_directo':
+            try:
+                sii_emision.actualizar_estado(doc)
+            except SIIError as e:
+                return _error(f'SII: {e}', status.HTTP_502_BAD_GATEWAY)
+            return Response(_documento_json(doc))
         try:
             doc.estado_sii = openfactura.estado(doc.token)
         except openfactura.OpenFacturaError as e:
             return _error(f'OpenFactura: {e}', status.HTTP_502_BAD_GATEWAY)
         doc.save(update_fields=['estado_sii'])
         return Response(_documento_json(doc))
+
+
+class CAFView(APIView):
+    """GET: CAF cargados con sus folios disponibles. POST (multipart 'archivo'):
+    sube un CAF del SII para el ambiente actual (SII_AMBIENTE)."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        return Response([{
+            'id': c.id, 'tipo': c.tipo, 'tipo_nombre': NOMBRE_TIPO.get(c.tipo, str(c.tipo)), 'ambiente': c.ambiente,
+            'desde': c.desde, 'hasta': c.hasta, 'siguiente': c.siguiente, 'disponibles': c.disponibles,
+            'fecha_autorizacion': c.fecha_autorizacion, 'creado': c.creado,
+        } for c in CAF.objects.all()])
+
+    def post(self, request):
+        archivo = request.FILES.get('archivo')
+        if not archivo:
+            return _error('Falta el archivo CAF (.xml)')
+        if archivo.size > 50_000:
+            return _error('El archivo es demasiado grande para ser un CAF')
+        try:
+            c = sii_caf.guardar(archivo.read(), sii_envio.ambiente(), ConfiguracionContable.actual().rut_empresa,
+                                usuario=request.user)
+        except SIIError as e:
+            return _error(str(e))
+        return Response({'id': c.id, 'tipo': c.tipo, 'desde': c.desde, 'hasta': c.hasta, 'ambiente': c.ambiente},
+                        status=status.HTTP_201_CREATED)
+
+
+CAMPOS_EMISOR = ('rut_empresa', 'razon_social', 'giro', 'direccion', 'comuna',
+                 'sii_fecha_resolucion', 'sii_numero_resolucion')
+
+
+def _diagnostico_emision():
+    """Lo que falta para emitir directo al SII, para mostrarlo en pantalla."""
+    from importlib.util import find_spec
+    from .sii_dte import pdf as sii_pdf, xsd as sii_xsd
+    cfg = ConfiguracionContable.actual()
+    try:
+        amb = sii_envio.ambiente()
+        transporte = sii_envio.transporte(amb)
+    except SIIError:
+        amb, transporte = 'invalido', ''
+    folios = sum(c.disponibles for c in CAF.objects.filter(tipo=39, ambiente=amb))
+    checks = [
+        ('certificado', certificado.configurado(), 'Certificado digital (SII_CERT_PFX_B64 y SII_CERT_PASSWORD)'),
+        ('emisor', bool(cfg.rut_empresa and cfg.razon_social and cfg.giro), 'RUT, razón social y giro del emisor'),
+        ('resolucion', bool(cfg.sii_fecha_resolucion), 'Fecha de resolución del SII'),
+        ('folios', folios > 0, f'Folios CAF de boletas en {amb}'),
+        ('xsd', sii_xsd.disponible(), 'Esquemas XSD oficiales para validar el XML'),
+        ('pdf417', find_spec('pdf417gen') is not None, 'Librería pdf417gen para el timbre del PDF'),
+    ]
+    return {'ambiente': amb, 'transporte': transporte, 'proveedor': boletas.proveedor(), 'folios_disponibles': folios,
+            'url_verificacion': sii_pdf.url_verificacion(),
+            'requisitos': [{'clave': k, 'ok': ok, 'detalle': d} for k, ok, d in checks]}
+
+
+class EmisorSIIView(APIView):
+    """GET: datos del emisor y diagnóstico de la emisión directa. PUT: guarda
+    los datos del emisor (van en cada boleta)."""
+    permission_classes = [IsAuthenticated]
+
+    def _json(self):
+        cfg = ConfiguracionContable.actual()
+        return {'emisor': {k: getattr(cfg, k) for k in CAMPOS_EMISOR}, **_diagnostico_emision()}
+
+    def get(self, request):
+        return Response(self._json())
+
+    def put(self, request):
+        cfg = ConfiguracionContable.actual()
+        datos = request.data
+        try:
+            for k in CAMPOS_EMISOR:
+                if k not in datos:
+                    continue
+                v = datos[k]
+                if k == 'sii_fecha_resolucion':
+                    v = date.fromisoformat(v) if v else None
+                elif k == 'sii_numero_resolucion':
+                    v = int(v or 0)
+                else:
+                    v = str(v or '').strip()[:ConfiguracionContable._meta.get_field(k).max_length]
+                setattr(cfg, k, v)
+        except (TypeError, ValueError):
+            return _error('Fecha o número de resolución inválido')
+        if cfg.rut_empresa:
+            try:
+                sii.validar_rut(cfg.rut_empresa)
+            except ValueError:
+                return _error('El RUT de la empresa no es válido')
+        cfg.save()
+        return Response(self._json())

@@ -51,7 +51,7 @@ class EmitirBoletaTests(CierreBase):
         cache.clear()
         self.falso = FalsoOpenFactura()
         self.patches = [mock.patch.object(openfactura, '_pedir', self.falso),
-                        mock.patch.dict(os.environ, {'OPENFACTURA_API_KEY': 'k', 'OPENFACTURA_URL': openfactura.URL_PRUEBAS})]
+                        mock.patch.dict(os.environ, {'OPENFACTURA_API_KEY': 'k', 'OPENFACTURA_URL': openfactura.URL_PRUEBAS, 'SII_EMISION': 'openfactura'})]
         for p in self.patches:
             p.start()
         self.addCleanup(lambda: [p.stop() for p in self.patches])
@@ -78,7 +78,7 @@ class EmitirBoletaTests(CierreBase):
         datos = self.ventas()
         self.assertEqual(datos['pedidos'][0]['estado_tributario'], 'pendiente')
         self.assertEqual(float(datos['resumen']['iva_debito_documentos']), 0)
-        self.assertEqual(datos['config']['emision'], {'habilitada': True, 'ambiente': 'pruebas'})
+        self.assertEqual(datos['config']['emision'], {'habilitada': True, 'ambiente': 'pruebas', 'proveedor': 'openfactura'})
 
     def test_en_produccion_cuenta_y_no_se_puede_borrar(self):
         with mock.patch.dict(os.environ, {'OPENFACTURA_URL': openfactura.URL_PRODUCCION}):

@@ -73,6 +73,46 @@ Para activarlo en Railway:
 
 Pegar en `SII_CERT_PFX_B64` y la clave en `SII_CERT_PASSWORD`; luego «Probar conexión».
 
+## Estado fase 2 (3-dic-2026) — boletas (39)
+
+Implementado y probado offline (`core/test_sii_emision.py`, CAF y certificado
+generados en el test, SII simulado):
+
+- `sii_dte/caf.py` y modelo `CAF`: subir CAF (`POST /api/cierre/sii/caf/`,
+  multipart `archivo`), validar que la llave privada calce con RSAPK y que sea
+  de la empresa, guardarlo cifrado (Fernet, `SII_CAF_KEY` o `SECRET_KEY`) y
+  reservar folios con `select_for_update`.
+- `sii_dte/dte.py`: XML del DTE 39 en ISO-8859-1, TED timbrado con la llave
+  del CAF, firma del `Documento` (URI `#ID`) y sobre `EnvioBOLETA` firmado.
+- `sii_dte/envio.py`: API REST de boletas (semilla, token, envío multipart,
+  estado por track ID). Hosts apicert/pangal (certificación), api/rahue (producción).
+- `sii_dte/emision.py`: folio + XML + documento en una transacción; el envío
+  va aparte y, si falla, el documento queda con su XML y se reenvía con el
+  mismo folio desde «actualizar estado».
+- `core/boletas.py` usa el SII directo por defecto; OpenFactura solo con
+  `SII_EMISION=openfactura`. Emisión automática apagada salvo `BOLETAS_AUTOMATICAS=1`.
+- Datos del emisor (razón social, giro, dirección, comuna, fecha y número de
+  resolución) en ConfiguracionContable, editables en el admin de Django.
+
+Agregado después (3-dic-2026):
+
+- Envío por upload SOAP (`DTEUpload` + `QueryEstUp`, maullin/palena) además
+  del REST; `SII_ENVIO_BOLETA` elige, por defecto SOAP en certificación (el set
+  de pruebas de boletas se envía por ahí) y REST en producción.
+- `sii_dte/xsd.py`: valida el EnvioBOLETA contra los XSD oficiales **antes de
+  gastar el folio**, si están en `core/sii_dte/xsd/` (o `SII_XSD_DIR`).
+- `sii_dte/pdf.py`: impreso de 80 mm con timbre PDF417 (nivel 5), «Timbre
+  Electrónico SII», resolución y URL de verificación (`SII_URL_VERIFICACION`,
+  por defecto `https://<RAILWAY_STATIC_URL>/verificar/`). Requiere `pdf417gen`.
+- `/verificar/`: sitio público sin login (folio + fecha + monto, límite por IP).
+- Cierre de mes › SII: panel «Emisión de boletas» con lo que falta, datos del
+  emisor y subida de CAF (`/api/cierre/sii/emisor/`).
+
+Pendiente de verificar contra el SII real (no hay documentación técnica
+accesible sin descargar el instructivo en PDF): hosts, rutas y respuestas del
+envío. Pendiente de descargar: XSD oficiales e instalar `pdf417gen`.
+Fuera del alcance aún: facturas (33), notas de crédito (61), RVD si sigue vigente.
+
 ## Fases
 
 **Fase 1 — Núcleo + RCV (sin certificación).** Certificado, firma, token, y

@@ -381,12 +381,17 @@ export const crearDocumento = (data: Record<string, unknown>) => api.post('/cier
 export const actualizarDocumento = (id: number, data: Record<string, unknown>) => api.patch(`/cierre/documentos/${id}/`, data);
 export const eliminarDocumento = (id: number) => api.delete(`/cierre/documentos/${id}/`);
 export const getImportacionesSII = () => api.get('/cierre/sii/');
-// Emisión en OpenFactura: espera la respuesta del SII, por eso el timeout largo.
+// Emisión de la boleta: espera la respuesta del SII, por eso el timeout largo.
 export const emitirBoleta = (pedidoId: number) =>
   api.post(`/cierre/pedidos/${pedidoId}/emitir-boleta/`, undefined, { timeout: 120_000 });
 export const actualizarEstadoDocumento = (id: number) => api.post(`/cierre/documentos/${id}/estado/`);
 export const importarArchivoSII = (data: FormData) => api.post('/cierre/sii/', data, opcionesPara(data));
 export const getConexionSII = () => api.get('/cierre/sii/conexion/');
+// Emisión directa al SII: datos del emisor, diagnóstico y folios (CAF).
+export const getEmisorSII = () => api.get('/cierre/sii/emisor/');
+export const guardarEmisorSII = (data: Record<string, unknown>) => api.put('/cierre/sii/emisor/', data);
+export const getCAFs = () => api.get('/cierre/sii/caf/');
+export const subirCAF = (data: FormData) => api.post('/cierre/sii/caf/', data, opcionesPara(data));
 export const probarConexionSII = () => api.post('/cierre/sii/conexion/', undefined, { timeout: 60_000 });
 // Descarga cinco secciones del RCV desde el SII: puede tardar.
 export const sincronizarRCV = (mes: string) => api.post('/cierre/sii/sincronizar/', { mes }, { timeout: 180_000 });

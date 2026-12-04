@@ -279,6 +279,26 @@ class Pedido(models.Model):
     mes_declaracion = models.DateField(null=True, blank=True, verbose_name="Mes de declaración")
     declarado = models.BooleanField(default=False, verbose_name="Declarado en el SII")
 
+    # Emisión automática de la boleta al quedar Pagado (ver core/boletas.py).
+    boleta_estado = models.CharField(
+        max_length=10, blank=True, default='',
+        choices=[('', 'Sin intentar'), ('pendiente', 'Pendiente'), ('emitida', 'Emitida'),
+                 ('error', 'Error'), ('omitida', 'Omitida')],
+        verbose_name="Emisión automática de boleta")
+    boleta_intentos = models.PositiveSmallIntegerField(default=0)
+    boleta_error = models.TextField(blank=True, default='')
+    boleta_ultimo_intento = models.DateTimeField(null=True, blank=True)
+
+    # Los escribe solo core/boletas.py con .update(): un save() completo con una
+    # instancia vieja no debe devolver la boleta a 'pendiente' ni borrar los intentos.
+    CAMPOS_BOLETA = ('boleta_estado', 'boleta_intentos', 'boleta_error', 'boleta_ultimo_intento')
+
+    def save(self, *args, **kwargs):
+        if self.pk and not self._state.adding and kwargs.get('update_fields') is None and not kwargs.get('force_insert'):
+            kwargs['update_fields'] = [
+                f.name for f in self._meta.concrete_fields if not f.primary_key and f.name not in self.CAMPOS_BOLETA]
+        super().save(*args, **kwargs)
+
     def __str__(self):
         return f"Pedido #{self.id} - Cliente: {self.cliente.nombre}"
     
@@ -802,6 +822,14 @@ class ConfiguracionContable(models.Model):
     regimen = models.CharField(max_length=100, blank=True, default='')
     # Punto de partida del libro de caja: lo anterior a esta fecha no se considera.
     inicio_libro_caja = models.DateField(null=True, blank=True)
+    # Datos del emisor que van en cada DTE (emisión directa al SII).
+    razon_social = models.CharField(max_length=100, blank=True, default='')
+    giro = models.CharField(max_length=80, blank=True, default='')
+    direccion = models.CharField(max_length=70, blank=True, default='')
+    comuna = models.CharField(max_length=20, blank=True, default='')
+    # Resolución que autoriza a emitir: en certificación, la fecha de postulación y número 0.
+    sii_fecha_resolucion = models.DateField(null=True, blank=True)
+    sii_numero_resolucion = models.IntegerField(default=0)
 
     @classmethod
     def actual(cls):
@@ -861,7 +889,7 @@ MEDIOS_PAGO = [
     ("tarjeta", "Tarjeta"),
     ("otro", "Otro"),
 ]
-RECEPTORES_COBRO = [("vendedor", "Vendedor"), ("empresa", "Cuenta de la empresa")]
+RECEPTORES_COBRO = [("vendedor", "Vendedor"), ("empresa", "Cuenta de la empresa"), ("agrotrader", "AgroTrader")]
 
 
 class Cobro(models.Model):
@@ -956,13 +984,17 @@ class DocumentoTributario(models.Model):
     iva = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     total = models.DecimalField(max_digits=12, decimal_places=2)
     origen = models.CharField(max_length=12, choices=[("manual", "Manual"), ("sii", "Registro SII"),
-                                                      ("openfactura", "Emitida desde la app")], default="manual")
+                                                      ("openfactura", "Emitida desde la app"),
+                                                      ("sii_directo", "Emitida directo al SII")], default="manual")
     # Documentos emitidos en el ambiente de pruebas de OpenFactura: no tienen
     # efecto tributario y no cuentan para el estado del pedido ni el IVA.
     ambiente = models.CharField(max_length=10, choices=[("produccion", "Producción"), ("pruebas", "Pruebas")],
                                 default="produccion")
     token = models.CharField(max_length=100, blank=True, default='')
     estado_sii = models.CharField(max_length=40, blank=True, default='')
+    # Emisión directa: el DTE firmado tal como se envía (se reenvía si falla) y el track ID del envío.
+    xml = models.TextField(blank=True, default='')
+    track_id = models.CharField(max_length=30, blank=True, default='')
     pdf = models.FileField(upload_to="dte/", blank=True, null=True)
     importacion = models.ForeignKey(ImportacionSII, on_delete=models.SET_NULL, null=True, blank=True, related_name="documentos")
     comentario = models.TextField(blank=True, default='')
@@ -1021,3 +1053,30 @@ class ArchivoGuardado(models.Model):
 
     def __str__(self):
         return self.nombre
+
+
+class CAF(models.Model):
+    """Código de Autorización de Folios del SII: un rango de folios para un tipo
+    de documento, con la llave privada que timbra cada uno. El XML (que trae la
+    llave) se guarda cifrado; ver core/sii_dte/caf.py."""
+    tipo = models.IntegerField(choices=TIPOS_DTE)
+    ambiente = models.CharField(max_length=13, choices=[("certificacion", "Certificación"), ("produccion", "Producción")])
+    rut_emisor = models.CharField(max_length=15)
+    desde = models.BigIntegerField()
+    hasta = models.BigIntegerField()
+    siguiente = models.BigIntegerField()
+    fecha_autorizacion = models.DateField()
+    xml_cifrado = models.TextField()
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    creado = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['tipo', 'desde']
+        constraints = [models.UniqueConstraint(fields=['tipo', 'ambiente', 'rut_emisor', 'desde'], name='caf_rango_unico')]
+
+    @property
+    def disponibles(self):
+        return max(self.hasta - self.siguiente + 1, 0)
+
+    def __str__(self):
+        return f"CAF {self.tipo} {self.desde}-{self.hasta} ({self.ambiente})"

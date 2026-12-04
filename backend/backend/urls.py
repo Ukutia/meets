@@ -21,6 +21,7 @@ from django.conf.urls.static import static
 from django.conf import settings
 
 from backend.views import hello_world
+from core.views_publico import verificar_boleta
 
 
 
@@ -28,6 +29,8 @@ urlpatterns = [
     path('api/hello-world/', hello_world),
     path('admin/', admin.site.urls),
     path('api/', include('core.urls')),
+    # Sitio público de verificación de boletas (va impreso en cada boleta).
+    path('verificar/', verificar_boleta, name='verificar_boleta'),
 ]
 
 # Archivos subidos: se guardan en la base de datos (core.storage) y se sirven

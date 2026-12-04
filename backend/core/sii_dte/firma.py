@@ -34,14 +34,21 @@ def _digest(raiz):
     return _b64(hashlib.sha1(etree.tostring(raiz, method='c14n')).digest())
 
 
-def firmar(raiz, cert):
-    """Agrega <Signature> al final de `raiz` (el documento completo) y lo devuelve."""
-    digest = _digest(raiz)
+def firmar(raiz, cert, referencia=None):
+    """Agrega <Signature> al final de `raiz` y lo devuelve.
+
+    Sin `referencia` firma el documento completo (Reference URI=""). Con
+    `referencia` (un elemento con atributo ID, p. ej. <Documento ID="T39F1">)
+    firma solo ese nodo (URI="#ID"), como se firman el DTE y el EnvioBOLETA.
+    El C14N es inclusivo: el nodo se digiere con los namespaces que hereda,
+    así que el documento final no debe declarar namespaces extra por encima."""
+    digest = _digest(referencia if referencia is not None else raiz)
+    uri = f'#{referencia.get("ID")}' if referencia is not None else ''
     firma = etree.SubElement(raiz, f'{{{DS}}}Signature', nsmap={None: DS})
     info = _sub(firma, 'SignedInfo')
     _sub(info, 'CanonicalizationMethod', Algorithm=C14N)
     _sub(info, 'SignatureMethod', Algorithm=DS + 'rsa-sha1')
-    ref = _sub(info, 'Reference', URI='')
+    ref = _sub(info, 'Reference', URI=uri)
     _sub(_sub(ref, 'Transforms'), 'Transform', Algorithm=DS + 'enveloped-signature')
     _sub(ref, 'DigestMethod', Algorithm=DS + 'sha1')
     _sub(ref, 'DigestValue', digest)
@@ -58,13 +65,22 @@ def firmar(raiz, cert):
 
 
 def verificar(raiz, llave_publica):
-    """Comprueba digest y firma de un documento firmado con `firmar`. Lanza
-    InvalidSignature o ValueError si no calza (se usa en pruebas)."""
+    """Comprueba digest y firma de un documento firmado con `firmar` (la
+    <Signature> hija directa de `raiz`). Lanza InvalidSignature o ValueError si
+    no calza (se usa en pruebas y antes de enviar)."""
     firma = raiz.find(f'{{{DS}}}Signature')
     info = firma.find(f'{{{DS}}}SignedInfo')
-    copia = etree.fromstring(etree.tostring(raiz))
-    copia.remove(copia.find(f'{{{DS}}}Signature'))
-    if _digest(copia) != info.findtext(f'.//{{{DS}}}DigestValue'):
+    uri = info.find(f'{{{DS}}}Reference').get('URI', '')
+    if uri:
+        nodos = raiz.xpath('.//*[@ID=$id]', id=uri[1:])
+        if not nodos:
+            raise ValueError(f'No está el nodo {uri}')
+        digest = _digest(nodos[0])
+    else:
+        copia = etree.fromstring(etree.tostring(raiz))
+        copia.remove(copia.find(f'{{{DS}}}Signature'))
+        digest = _digest(copia)
+    if digest != info.findtext(f'.//{{{DS}}}DigestValue'):
         raise ValueError('El digest no coincide')
     llave_publica.verify(base64.b64decode(firma.findtext(f'{{{DS}}}SignatureValue')),
                          etree.tostring(info, method='c14n'), padding.PKCS1v15(), hashes.SHA1())

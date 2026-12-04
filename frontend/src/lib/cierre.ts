@@ -3,7 +3,7 @@ type Num = number | string;
 
 export type EstadoCobro = 'pagado' | 'parcial' | 'pendiente';
 export type EstadoTributario = 'emitido' | 'pendiente' | 'por_revisar';
-export type Receptor = 'vendedor' | 'empresa';
+export type Receptor = 'vendedor' | 'empresa' | 'agrotrader';
 export type EstadoDeclaracion = 'declarado' | 'pendiente' | 'diferido';
 
 export interface CobroCierre {
@@ -19,7 +19,7 @@ export interface DocumentoCierre {
   pdf: string | null; comentario: string; usuario: string | null; creado: string;
 }
 
-export interface Emision { habilitada: boolean; ambiente: 'produccion' | 'pruebas' }
+export interface Emision { habilitada: boolean; ambiente: 'produccion' | 'pruebas'; proveedor?: 'sii' | 'openfactura' }
 
 export interface PedidoCierre {
   id: number; fecha: string; estado: string;
@@ -31,6 +31,8 @@ export interface PedidoCierre {
   alertas: string[]; observaciones: string;
   // mes: el mes en que se considera; diferido = pasó a un mes posterior.
   declaracion: { estado: EstadoDeclaracion; mes: string; arrastrado: boolean; editable: boolean };
+  // Emisión automática de la boleta al quedar Pagado.
+  boleta_automatica: { estado: '' | 'pendiente' | 'emitida' | 'error' | 'omitida'; error: string; intentos: number };
   lineas: { id: number; producto: string; kilos: Num; unidades: Num | null; venta_por_unidad: boolean;
     precio_venta: Num; total: Num; costo: Num; margen: Num }[];
   cobros: CobroCierre[];

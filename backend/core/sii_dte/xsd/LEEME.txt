@@ -1,0 +1,1 @@
+Esquemas oficiales del SII (EnvioBOLETA_v11.xsd y los que importa). Ver ../xsd.py.
