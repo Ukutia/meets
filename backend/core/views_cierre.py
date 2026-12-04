@@ -30,7 +30,7 @@ from .sii_dte import emision as sii_emision
 from .sii_dte import envio as sii_envio
 from .contabilidad import factor_iva
 from .models import (CAF, MEDIOS_PAGO, TIPOS_DTE, Cobro, ConfiguracionContable, DetallePedido,
-                     DocumentoTributario, ImportacionSII, Pedido, Periodo, Vendedor)
+                     DocumentoTributario, Factura, ImportacionSII, Pedido, Periodo, Vendedor)
 from .views_tesoreria import _decimal, _error
 
 ZONA = ZoneInfo('America/Santiago')
@@ -331,6 +331,78 @@ class DeclaracionMesView(APIView):
                          'mes_siguiente': siguiente.strftime('%Y-%m')})
 
 
+def _facturas_del_mes(mes, inicio, fin):
+    """Facturas de compra que se consideran para declarar en el mes: las que ya
+    quedaron en él (mes_f29), las de su fecha dentro del período y las que se
+    difirieron desde él a un mes posterior. Misma lógica que los pedidos."""
+    mes_txt = mes.strftime('%Y-%m')
+    if inicio >= fin:
+        return Factura.objects.none()
+    return Factura.objects.filter(
+        Q(mes_f29=mes_txt) | Q(mes_f29='', fecha__gte=inicio.date(), fecha__lt=fin.date())
+        | Q(mes_f29__gt=mes_txt, fecha__lt=fin.date())).select_related('proveedor')
+
+
+def _declaracion_factura(f, mes):
+    mes_txt, siguiente = mes.strftime('%Y-%m'), _mes_siguiente(mes).strftime('%Y-%m')
+    efectivo = f.mes_f29 or f.fecha.strftime('%Y-%m')
+    if f.excluir_f29:
+        estado = 'excluida'
+    elif efectivo > mes_txt:
+        estado = 'diferido'
+    else:
+        estado = 'declarado' if f.declarada else 'pendiente'
+    return {
+        'estado': estado, 'mes': efectivo, 'arrastrado': f.fecha.strftime('%Y-%m') < mes_txt,
+        'editable': estado in ('pendiente', 'declarado') or (estado == 'diferido' and efectivo == siguiente and not f.declarada),
+    }
+
+
+class ComprasMesView(APIView):
+    """GET ?mes=YYYY-MM&periodo=<id>: facturas de compra del cierre del mes con su
+    estado de declaración (pendiente, declarado, diferido, excluida)."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        try:
+            mes, inicio, fin, _ = _alcance(request.query_params)
+        except ValueError as e:
+            return _error(str(e))
+        filas = [{'numero_factura': f.numero_factura, 'iva': f.iva, 'anticipo_iva': f.anticipo_iva,
+                  'declaracion': _declaracion_factura(f, mes)}
+                 for f in _facturas_del_mes(mes, inicio, fin).order_by('fecha', 'numero_factura')]
+        return Response({'mes': mes.strftime('%Y-%m'), 'facturas': filas})
+
+
+class DeclaracionComprasView(APIView):
+    """POST {mes, facturas: [numero], periodo?}: cierra la declaración de compras del
+    mes. Las facturas indicadas quedan declaradas en el mes; las demás que se
+    consideraban en él pasan al mes siguiente. Se puede repetir para corregir."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        try:
+            mes, inicio, fin, _ = _alcance(request.data)
+        except ValueError as e:
+            return _error(str(e))
+        ids = {str(i) for i in request.data.get('facturas') or []}
+        mes_txt, siguiente = mes.strftime('%Y-%m'), _mes_siguiente(mes).strftime('%Y-%m')
+        with transaction.atomic():
+            candidatas = [f for f in _facturas_del_mes(mes, inicio, fin).select_for_update(of=('self',))
+                          if _declaracion_factura(f, mes)['editable']]
+            fuera = ids - {f.numero_factura for f in candidatas}
+            if fuera:
+                return _error(f'Estas facturas no se pueden declarar en el mes: {", ".join(sorted(fuera))}')
+            for f in candidatas:
+                if f.numero_factura in ids:
+                    f.mes_f29, f.declarada = ('' if f.fecha.strftime('%Y-%m') == mes_txt else mes_txt), True
+                else:
+                    f.mes_f29, f.declarada = siguiente, False
+                f.save(update_fields=['mes_f29', 'declarada'])
+        declaradas = len([f for f in candidatas if f.numero_factura in ids])
+        return Response({'declaradas': declaradas, 'diferidas': len(candidatas) - declaradas, 'mes_siguiente': siguiente})
+
+
 def _datos_cobro(data, actual=None):
     datos = {}
     if actual is None or 'monto' in data:
@@ -610,6 +682,7 @@ def registrar_importacion(contenido, nombre, usuario, operacion='', mes='', esta
                 estado_registro=estado_registro, datos_actualizados_al=actualizado)
             if datos['tipo'] in ('ventas', 'compras'):
                 resultado = sii.importar_documentos(datos['filas'], importacion, usuario)
+                resultado.update(sii.comparar_por_folio(importacion))
                 importacion.nuevos, importacion.actualizados = resultado['nuevos'], resultado['actualizados']
             else:
                 resultado = sii.resumen_boletas(datos['filas'], mes)

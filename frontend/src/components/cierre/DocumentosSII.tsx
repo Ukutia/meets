@@ -274,6 +274,9 @@ function ResultadoImportacion({ imp }: { imp: Importacion }) {
               {r.fechas_corregidas.length} documento(s) tenían otra fecha ingresada a mano; quedó la fecha del SII.
             </p>
           )}
+          <ListaCompras titulo="Monto distinto al del pedido" filas={r.diferencias} detalle={(d) => `${d.motivo}: SII ${formatCLP(d.total_sii)} / pedido ${formatCLP(d.total_sistema)} (${d.registro.replace('pedido', 'pedido #')})`} />
+          <ListaCompras titulo="En el SII sin pedido asociado" filas={r.faltan_en_sistema} detalle={(d) => `${nombreTipo(d.tipo)} · ${d.razon_social || 'sin razón social'} · ${formatCLP(d.total_sii)}`} />
+          <ListaCompras titulo="Registrados aquí pero no están en el archivo del SII" filas={r.faltan_en_sii} detalle={(d) => `${nombreTipo(d.tipo)} · ${d.proveedor} · ${formatCLP(d.total_sistema)}`} />
         </>
       )}
 

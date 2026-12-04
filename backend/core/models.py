@@ -415,6 +415,8 @@ class Factura(models.Model):
     excluir_f29 = models.BooleanField(default=False, verbose_name="No considerar en el F29")
     # Mes (AAAA-MM) en que se declara en el F29; vacío = el mes de su fecha.
     mes_f29 = models.CharField(max_length=7, blank=True, default='', verbose_name="Mes de declaración F29")
+    # Cierre de mes de compras: la factura ya se declaró en su mes de declaración.
+    declarada = models.BooleanField(default=False, verbose_name="Declarada en el F29")
     total_pagadero = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True,
                                         help_text='Pagadero según documento; vacío usa total menos notas de crédito')
     fecha_vencimiento = models.DateField(null=True, blank=True, verbose_name="Fecha de vencimiento")
@@ -1080,3 +1082,39 @@ class CAF(models.Model):
 
     def __str__(self):
         return f"CAF {self.tipo} {self.desde}-{self.hasta} ({self.ambiente})"
+
+
+class TokenMCP(models.Model):
+    """Llave de acceso de un asistente (Claude, ChatGPT...) al servidor MCP de
+    solo lectura (core/mcp_server.py). Ve lo mismo que su usuario: un admin ve
+    todo; un vendedor, solo sus clientes y pedidos. Se guarda solo el hash: el
+    token completo se muestra una vez, al crearlo (manage.py token_mcp crear)."""
+    nombre = models.CharField(max_length=100, help_text="Para qué es, p. ej. 'Claude de Benjamín'")
+    usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='tokens_mcp')
+    prefijo = models.CharField(max_length=12)
+    huella = models.CharField(max_length=64, unique=True)
+    activo = models.BooleanField(default=True)
+    expira = models.DateTimeField(null=True, blank=True)
+    ultimo_uso = models.DateTimeField(null=True, blank=True)
+    creado = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-creado']
+
+    def __str__(self):
+        return f"{self.nombre} ({self.prefijo}…, {self.usuario})"
+
+
+class RegistroMCP(models.Model):
+    """Auditoría de cada herramienta que un asistente llamó por MCP. También
+    sirve para el límite de llamadas por minuto (funciona con varios workers)."""
+    token = models.ForeignKey(TokenMCP, on_delete=models.CASCADE, related_name='registros')
+    herramienta = models.CharField(max_length=60)
+    argumentos = models.JSONField(default=dict, blank=True)
+    ok = models.BooleanField(default=True)
+    error = models.CharField(max_length=255, blank=True, default='')
+    duracion_ms = models.PositiveIntegerField(default=0)
+    fecha = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-fecha', '-id']

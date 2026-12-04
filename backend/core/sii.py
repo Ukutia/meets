@@ -129,6 +129,10 @@ def leer_rcv(contenido, nombre_archivo='', operacion=''):
         tipo = operacion
     else:
         raise ValueError('Indica ventas/boletas o compras; no se reconoce la contraparte')
+    # La descarga del SII por tipo (…_202611_33.csv) no trae columna de tipo: va en el nombre.
+    tipo_archivo = re.search(r'_(\d{2,3})\.\w+$', nombre_archivo or '')
+    if 'tipo' not in mapa and tipo_archivo:
+        mapa['tipo'] = None
     requeridas = {'tipo', 'total', 'neto', 'exento', 'iva'}
     if tipo != 'resumen':
         requeridas |= {'folio', 'fecha'}
@@ -140,9 +144,12 @@ def leer_rcv(contenido, nombre_archivo='', operacion=''):
     for numero, f in enumerate(filas[idx + 1:], start=idx + 2):
         if not any(c.strip() for c in f):
             continue
+        # El SII termina cada fila con ';': sobra una celda vacía al final.
+        while len(f) > len(encabezado) and not f[-1].strip():
+            f = f[:-1]
         if len(f) != len(encabezado):
             raise ValueError(f'Fila {numero}: cantidad de columnas distinta del encabezado')
-        celda = lambda campo: f[mapa[campo]].strip() if campo in mapa else ''
+        celda = lambda campo: (tipo_archivo[1] if mapa[campo] is None else f[mapa[campo]].strip()) if campo in mapa else ''
         try:
             dte = _entero(celda('tipo'))
             if dte not in TIPOS_VALIDOS:
@@ -183,7 +190,8 @@ def leer_rcv(contenido, nombre_archivo='', operacion=''):
             raise ValueError(f'Fila {numero}: {exc}') from exc
     meses = Counter(f['fecha'].strftime('%Y-%m') for f in resultado if f['fecha'])
     m = re.search(r'(20\d{2})(0[1-9]|1[0-2])', nombre_archivo)
-    mes = meses.most_common(1)[0][0] if meses else f'{m[1]}-{m[2]}' if m else ''
+    # En compras el período del RCV (nombre del archivo) puede ser posterior a la emisión.
+    mes = f'{m[1]}-{m[2]}' if m and tipo == 'compras' else meses.most_common(1)[0][0] if meses else f'{m[1]}-{m[2]}' if m else ''
     rut_archivo = re.search(r'(?<!\d)(\d{1,2}\.?\d{3}\.?\d{3}-[\dKk])(?!\d)', nombre_archivo)
     return {'tipo': tipo, 'mes': mes, 'filas': resultado, 'encabezados': filas[idx],
             'rut_empresa_archivo': validar_rut(rut_archivo[1]) if rut_archivo else '',
@@ -258,6 +266,48 @@ def importar_documentos(filas, importacion, usuario):
         auditar(doc, 'importar', antes, usuario)
     return {'nuevos': nuevos, 'actualizados': actualizados, 'asociados': asociados,
             'duplicados_omitidos': len(filas) - len(claves)}
+
+
+def comparar_por_folio(importacion, tolerancia=Decimal('2')):
+    """Cruce por folio del archivo importado con lo registrado en la plataforma:
+    documentos con monto distinto al de su pedido/factura, documentos del SII sin
+    registro interno y registros internos del mes que no aparecen en el archivo."""
+    from .conciliacion import registro
+    from .models import Factura
+    venta = importacion.tipo == 'ventas'
+    docs = list(importacion.documentos.all())
+    diferencias, faltan_en_sistema = [], []
+    for d in docs:
+        campo, obj = registro(d)
+        if not obj:
+            faltan_en_sistema.append({'folio': d.folio, 'tipo': d.tipo, 'fecha': d.fecha_emision,
+                                      'razon_social': d.razon_social, 'total_sii': d.total})
+            continue
+        fila = {'folio': d.folio, 'tipo': d.tipo, 'fecha': d.fecha_emision, 'total_sii': d.total,
+                'total_sistema': obj.total, 'registro': f'{campo} {obj.pk}'}
+        motivos = []
+        if abs(d.total - obj.total) > tolerancia:
+            motivos.append('Total distinto')
+        if campo == 'factura' and abs(d.anticipo - obj.anticipo_iva) > tolerancia:
+            motivos.append('Anticipo distinto')
+            fila.update(anticipo_sii=d.anticipo, anticipo_sistema=obj.anticipo_iva)
+        if motivos:
+            diferencias.append({**fila, 'motivo': ', '.join(motivos)})
+    if venta:
+        # Solo los tipos que trae el archivo: un detalle sin boletas no las marca como faltantes.
+        tipos = {d.tipo for d in docs}
+        locales = (DocumentoTributario.objects.filter(operacion='ventas', ambiente='produccion', tipo__in=tipos,
+                                                      **filtro_mes('fecha_emision', importacion.mes))
+                   .exclude(origen='sii').select_related('pedido__cliente'))
+        faltan_en_sii = [{'folio': d.folio, 'tipo': d.tipo, 'fecha': d.fecha_emision, 'total_sistema': d.total,
+                          'proveedor': d.pedido.cliente.nombre if d.pedido else 'Sin pedido'} for d in locales]
+    else:
+        facturas = (Factura.objects.filter(**filtro_mes('fecha', importacion.mes))
+                    .exclude(documentos_sii__operacion='compras', documentos_sii__ambiente='produccion')
+                    .select_related('proveedor'))
+        faltan_en_sii = [{'folio': f.numero_factura, 'fecha': f.fecha, 'total_sistema': f.total,
+                          'proveedor': f.proveedor.nombre} for f in facturas]
+    return {'diferencias': diferencias, 'faltan_en_sistema': faltan_en_sistema, 'faltan_en_sii': faltan_en_sii}
 
 
 def importar_ventas(filas, importacion, usuario):

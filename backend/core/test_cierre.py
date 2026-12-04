@@ -325,6 +325,91 @@ class ImportacionSIITests(CierreBase):
         self.assertEqual(r.status_code, 400)
 
 
+class CierreComprasTests(BaseFinanzas):
+    def crear(self, numero, fecha):
+        Factura.objects.create(proveedor=self.proveedor, fecha=fecha, numero_factura=numero,
+                               subtotal=Decimal("100"), iva=Decimal("19"), total=Decimal("119"))
+
+    def estados(self, mes):
+        r = self.client.get(reverse("cierre_compras"), {"mes": mes})
+        self.assertEqual(r.status_code, 200, r.content)
+        return {f["numero_factura"]: f["declaracion"] for f in r.json()["facturas"]}
+
+    def declarar(self, mes, facturas):
+        return self.client.post(reverse("cierre_declaracion_compras"), {"mes": mes, "facturas": facturas}, format="json")
+
+    def test_declarar_y_pasar_al_mes_siguiente(self):
+        for n in ("A1", "A2", "A3"):
+            self.crear(n, "2026-10-05")
+        self.assertEqual({e["estado"] for e in self.estados("2026-10").values() if e["mes"] == "2026-10"}, {"pendiente"})
+        r = self.declarar("2026-10", ["A1"])
+        # Incluye la factura "100" que crea BaseFinanzas en octubre.
+        self.assertEqual((r.json()["declaradas"], r.json()["diferidas"], r.json()["mes_siguiente"]), (1, 3, "2026-11"))
+        oct_ = self.estados("2026-10")
+        self.assertEqual(oct_["A1"]["estado"], "declarado")
+        self.assertEqual(oct_["A2"]["estado"], "diferido")
+        self.assertEqual(oct_["100"]["estado"], "diferido")
+        nov = self.estados("2026-11")
+        self.assertNotIn("A1", nov)
+        self.assertEqual((nov["A2"]["estado"], nov["A2"]["arrastrado"], nov["A2"]["editable"]), ("pendiente", True, True))
+        # En noviembre se declara una y la otra sigue a diciembre.
+        self.declarar("2026-11", ["A2"])
+        self.assertEqual(self.estados("2026-11")["A3"]["estado"], "diferido")
+        self.assertEqual(self.estados("2026-12")["A3"]["estado"], "pendiente")
+        self.assertEqual(Factura.objects.get(pk="A2").mes_f29, "2026-11")
+        self.assertEqual(Factura.objects.get(pk="A1").mes_f29, "")
+
+    def test_rechaza_facturas_fuera_del_mes_y_se_puede_corregir(self):
+        self.crear("B1", "2026-10-05")
+        self.crear("B2", "2026-09-05")
+        self.assertEqual(self.declarar("2026-10", ["B2"]).status_code, 400)
+        self.declarar("2026-10", [])
+        self.assertEqual(self.estados("2026-10")["B1"]["estado"], "diferido")
+        self.assertEqual(self.declarar("2026-10", ["B1"]).status_code, 200)
+        self.assertEqual(self.estados("2026-10")["B1"]["estado"], "declarado")
+
+
+class CruceFolioTests(CierreBase):
+    def test_compras_formato_sii_sin_tipo_doc_y_diferencias_por_folio(self):
+        # Formato de la descarga del SII: sin columna Tipo Doc (va en el nombre) y ';' al final de cada fila.
+        enc = ["Nro", "Tipo Compra", "RUT Proveedor", "Razon Social", "Folio", "Fecha Docto", "Monto Exento",
+               "Monto Neto", "Monto IVA Recuperable", "Monto Iva No Recuperable", "Monto Total",
+               "Codigo Otro Impuesto", "Valor Otro Impuesto", "Tasa Otro Impuesto"]
+        filas = [enc, [1, "Del Giro", "77.777.777-7", "Frigorífico", 100, "01/10/2026", 0, 160000, 30400, "",
+                       198400, 18, 8000, 5],
+                 [2, "Del Giro", "76.086.428-5", "Otro", 555, "03/10/2026", 0, 1000, 190, "", 1190, "", "", ""]]
+        texto = ";".join(enc) + "\n" + "\n".join(";".join(map(str, f)) + ";" for f in filas[1:])
+        archivo = SimpleUploadedFile("RCV_COMPRA_REGISTRO_202610_33.csv", texto.encode("latin-1"))
+        self.proveedor.rut = "77.777.777-7"
+        self.proveedor.save()
+        Factura.objects.create(proveedor=self.proveedor, fecha="2026-10-09", numero_factura="300",
+                               subtotal=Decimal("100"), iva=Decimal("19"), total=Decimal("119"))
+        r = self.client.post(reverse("cierre_sii"), {"archivo": archivo, "estado_registro": "registrado"})
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual((r.json()["tipo"], r.json()["mes"]), ("compras", "2026-10"))
+        res = r.json()["resultado"]
+        self.assertEqual([(d["folio"], d["motivo"]) for d in res["diferencias"]], [(100, "Total distinto, Anticipo distinto")])
+        self.assertEqual([d["folio"] for d in res["faltan_en_sistema"]], [555])
+        self.assertEqual([d["folio"] for d in res["faltan_en_sii"]], ["300"])
+
+    def test_ventas_cruce_por_folio_con_pedidos(self):
+        f = self.fecha.strftime("%d/%m/%Y")
+        r = self.client.post(reverse("cierre_documentos"), {"pedido": self.pedido.id, "tipo": 39, "folio": 10,
+                             "fecha_emision": self.fecha.isoformat(), "total": "24000"}, format="json")
+        self.assertEqual(r.status_code, 201, r.content)
+        r = self.client.post(reverse("cierre_documentos"), {"pedido": None, "tipo": 39, "folio": 12,
+                             "fecha_emision": self.fecha.isoformat(), "total": "5000"}, format="json")
+        self.assertEqual(r.status_code, 201, r.content)
+        archivo = csv(VENTAS_ENC, [1, 39, "Del Giro", "", "", 10, f, f, 0, 21849, 4151, 26000],
+                      [2, 39, "Del Giro", "", "", 11, f, f, 0, 840, 160, 1000])
+        r = self.client.post(reverse("cierre_sii"), {"archivo": archivo, "operacion": "ventas"})
+        self.assertEqual(r.status_code, 201, r.content)
+        res = r.json()["resultado"]
+        self.assertEqual([(d["folio"], d["registro"]) for d in res["diferencias"]], [(10, f"pedido {self.pedido.id}")])
+        self.assertEqual([d["folio"] for d in res["faltan_en_sistema"]], [11])
+        self.assertEqual([d["folio"] for d in res["faltan_en_sii"]], [12])
+
+
 class AnticipoCarneTests(BaseFinanzas):
     def test_anticipo_suma_al_total_separado_del_credito_normal(self):
         r = self.client.post(reverse("crear_factura"), {
