@@ -284,9 +284,9 @@ def comparar_por_folio(importacion, tolerancia=Decimal('2')):
                                       'razon_social': d.razon_social, 'total_sii': d.total})
             continue
         fila = {'folio': d.folio, 'tipo': d.tipo, 'fecha': d.fecha_emision, 'total_sii': d.total,
-                'total_sistema': obj.total, 'registro': f'{campo} {obj.pk}'}
+                'total_sistema': d.total_pedidos() if campo == 'pedido' else obj.total, 'registro': f'{campo} {obj.pk}'}
         motivos = []
-        if abs(d.total - obj.total) > tolerancia:
+        if abs(d.total - fila['total_sistema']) > tolerancia:
             motivos.append('Total distinto')
         if campo == 'factura' and abs(d.anticipo - obj.anticipo_iva) > tolerancia:
             motivos.append('Anticipo distinto')

@@ -30,7 +30,7 @@ from .sii_dte import emision as sii_emision
 from .sii_dte import envio as sii_envio
 from .contabilidad import factor_iva
 from .models import (CAF, MEDIOS_PAGO, TIPOS_DTE, Cobro, ConfiguracionContable, DetallePedido,
-                     DocumentoTributario, Factura, ImportacionSII, Pedido, Periodo, Vendedor)
+                     DocumentoTributario, Factura, HistorialConciliacion, ImportacionSII, Pedido, Periodo, Vendedor)
 from .views_tesoreria import _decimal, _error
 
 ZONA = ZoneInfo('America/Santiago')
@@ -65,6 +65,7 @@ def _documento_json(d):
     return {
         'id': d.id, 'tipo': d.tipo, 'tipo_nombre': NOMBRE_TIPO.get(d.tipo, str(d.tipo)), 'folio': d.folio,
         'fecha_emision': d.fecha_emision, 'pedido': d.pedido_id, 'rut_receptor': d.rut_receptor,
+        'pedidos_adicionales': [p.pk for p in d.pedidos_adicionales.all()],
         'razon_social': d.razon_social, 'exento': d.exento, 'neto': d.neto, 'iva': d.iva, 'total': d.total,
         'origen': d.origen, 'ambiente': d.ambiente, 'estado_sii': d.estado_sii,
         'pdf': d.pdf.url if d.pdf else None, 'comentario': d.comentario,
@@ -86,7 +87,9 @@ def estado_tributario(pedido, documentos):
         return 'pendiente', None
     emitido = sum((d.total for d in ventas), Decimal('0')) - sum(
         (d.total for d in documentos if d.tipo == 61), Decimal('0'))
-    if abs(emitido - pedido.total) > TOLERANCIA:
+    # Si una boleta cubre varios pedidos, se compara con el total de todos ellos.
+    cubiertos = {p.pk: p.total for d in ventas for p in d.pedidos_cubiertos()} or {pedido.pk: pedido.total}
+    if abs(emitido - sum(cubiertos.values(), Decimal('0'))) > TOLERANCIA:
         return 'por_revisar', 'El monto del documento no coincide con el pedido'
     es_factura = any(d.tipo in (33, 34) for d in ventas)
     if pedido.tipo_recibo == 'Factura' and not es_factura:
@@ -169,7 +172,10 @@ class VentasMesView(APIView):
                        Prefetch('detalles', queryset=DetallePedido.objects.exclude(estado='Cancelado')
                                 .select_related('producto')),
                        Prefetch('cobros', queryset=Cobro.objects.select_related('vendedor', 'usuario')),
-                       Prefetch('documentos', queryset=DocumentoTributario.objects.select_related('usuario')))
+                       Prefetch('documentos', queryset=DocumentoTributario.objects.select_related('usuario', 'pedido')
+                                .prefetch_related('pedidos_adicionales')),
+                       Prefetch('documentos_compartidos', queryset=DocumentoTributario.objects
+                                .select_related('usuario', 'pedido').prefetch_related('pedidos_adicionales')))
                    .order_by('fecha', 'id'))
 
         filas = []
@@ -183,7 +189,7 @@ class VentasMesView(APIView):
         for p in pedidos:
             lineas = list(p.detalles.all())
             cobros = list(p.cobros.all())
-            documentos = list(p.documentos.all())
+            documentos = [*p.documentos.all(), *p.documentos_compartidos.all()]
             total = p.total
             neto = _redondo(total / iva_rate)
             costo = sum((l.total_costo for l in lineas), Decimal('0'))
@@ -626,6 +632,59 @@ class DocumentoDetailView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+class CompartirDocumentoView(APIView):
+    """POST: una boleta (o factura) que cubre varios pedidos.
+    {accion: 'agregar', pedido, tipo, folio}: suma el pedido al documento ya
+    registrado con ese tipo y folio. {accion: 'quitar', pedido, documento}: lo saca."""
+    permission_classes = [IsAuthenticated]
+
+    @transaction.atomic
+    def post(self, request):
+        from .conciliacion import auditar, instantanea
+        pedido = Pedido.objects.select_for_update().filter(pk=request.data.get('pedido')).first()
+        if not pedido:
+            return _error('Pedido no encontrado', status.HTTP_404_NOT_FOUND)
+        accion = request.data.get('accion')
+        if accion == 'quitar':
+            doc = DocumentoTributario.objects.select_for_update().filter(
+                pk=request.data.get('documento'), pedidos_adicionales=pedido).first()
+            if not doc:
+                return _error('El pedido no está asociado a ese documento como adicional')
+            antes = instantanea(doc)
+            doc.pedidos_adicionales.remove(pedido)
+            auditar(doc, 'quitar_pedido', antes, request.user)
+            return Response(_documento_json(doc))
+        if accion != 'agregar':
+            return _error('Acción inválida')
+        try:
+            tipo, folio = int(request.data.get('tipo')), int(request.data.get('folio'))
+        except (TypeError, ValueError):
+            return _error('Indica el tipo y el folio del documento')
+        if pedido.estado == 'Anulado':
+            return _error('El pedido está anulado')
+        docs = list(DocumentoTributario.objects.select_for_update().filter(
+            operacion='ventas', tipo=tipo, folio=folio).order_by('ambiente'))
+        docs = [d for d in docs if d.ambiente == 'produccion'] or docs
+        if not docs:
+            return _error(f'No hay {NOMBRE_TIPO.get(tipo, "documento").lower()} folio {folio} registrada; regístrala primero en su pedido')
+        if len(docs) > 1:
+            return _error('Hay más de un documento con ese tipo y folio; revísalos antes de asociar')
+        doc = docs[0]
+        if tipo not in TIPOS_VENTA:
+            return _error('Solo una boleta o factura puede cubrir varios pedidos')
+        if not doc.pedido_id:
+            return _error('El documento aún no tiene pedido principal; asócialo primero desde su pedido')
+        if doc.pedido_id == pedido.pk or doc.pedidos_adicionales.filter(pk=pedido.pk).exists():
+            return _error('El pedido ya está en este documento')
+        otros = DocumentoTributario.objects.filter(operacion='ventas', ambiente=doc.ambiente, tipo__in=TIPOS_VENTA).exclude(pk=doc.pk)
+        if otros.filter(Q(pedido=pedido) | Q(pedidos_adicionales=pedido)).exists():
+            return _error('El pedido ya tiene su propia boleta o factura')
+        antes = instantanea(doc)
+        doc.pedidos_adicionales.add(pedido)
+        auditar(doc, 'agregar_pedido', antes, request.user)
+        return Response(_documento_json(doc))
+
+
 def _importacion_json(i):
     return {'id': i.id, 'nombre_archivo': i.nombre_archivo, 'tipo': i.tipo, 'mes': i.mes, 'filas': i.filas,
             'nuevos': i.nuevos, 'actualizados': i.actualizados, 'resultado': i.resultado,
@@ -691,6 +750,35 @@ def registrar_importacion(contenido, nombre, usuario, operacion='', mes='', esta
     except IntegrityError as e:
         raise ValueError('Conflicto de identidad documental; revisa los RUT y folios') from e
     return importacion
+
+
+class ImportacionSIIDetailView(APIView):
+    """DELETE: deshace una importación del RCV (p. ej. un archivo subido en la
+    sección equivocada). Solo se permite si cada documento que creó sigue como
+    quedó: sin vínculos a pedidos/facturas, sin revisiones posteriores y sin
+    haber reemplazado un documento existente. Así no se pierde nada revisado."""
+    permission_classes = [IsAuthenticated]
+
+    @transaction.atomic
+    def delete(self, request, pk):
+        imp = ImportacionSII.objects.select_for_update().filter(pk=pk).first()
+        if not imp:
+            return _error('Importación no encontrada', status.HTTP_404_NOT_FOUND)
+        docs = list(DocumentoTributario.objects.select_for_update().filter(importacion=imp))
+        bloqueados = []
+        for d in docs:
+            historial = list(d.historial_conciliacion.all())
+            creado_por_esta = (len(historial) == 1 and historial[0].accion == 'importar' and historial[0].antes == {})
+            vinculado = any((d.pedido_id, d.factura_id, d.gasto_id, d.nota_compra_id)) or d.pedidos_adicionales.exists()
+            if d.origen != 'sii' or not creado_por_esta or vinculado:
+                bloqueados.append(d.folio)
+        if bloqueados:
+            return _error(f'No se puede deshacer: {len(bloqueados)} documento(s) tienen cambios posteriores o vínculos '
+                          f'(folios {", ".join(str(f) for f in bloqueados[:10])})')
+        HistorialConciliacion.objects.filter(documento__in=docs).delete()
+        DocumentoTributario.objects.filter(pk__in=[d.pk for d in docs]).delete()
+        imp.delete()
+        return Response({'documentos_eliminados': len(docs)})
 
 
 class ConexionSIIView(APIView):

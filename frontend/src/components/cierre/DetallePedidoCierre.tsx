@@ -11,7 +11,7 @@ import { DecimalInput } from '@/components/shared/DecimalInput';
 import { useConfirm } from '@/components/shared/ConfirmDialog';
 import { useToast } from '@/hooks/use-toast';
 import {
-  crearCobro, crearDocumento, eliminarCobro, eliminarDocumento, actualizarDocumento, emitirBoleta, actualizarEstadoDocumento,
+  crearCobro, crearDocumento, eliminarCobro, eliminarDocumento, actualizarDocumento, emitirBoleta, actualizarEstadoDocumento, compartirDocumento,
   actualizarCobro,
 } from '@/services/api';
 import { cn, decimalATexto, formatCLP, formatFecha, formatKg, hoyISO, mediaUrl, parseDecimal } from '@/lib/utils';
@@ -43,6 +43,7 @@ export function DetallePedidoCierre({ pedido, receptorPorDefecto, emision, onClo
   const [marcarPagado, setMarcarPagado] = useState(true);
   const [comprobante, setComprobante] = useState<File | null>(null);
   const [doc, setDoc] = useState({ tipo: '39', folio: '', fecha_emision: hoyISO(), total: '' });
+  const [compartida, setCompartida] = useState({ tipo: '39', folio: '' });
 
   // Al abrir otro pedido (o al cambiar su saldo) se propone cobrar lo que falta.
   useEffect(() => {
@@ -87,6 +88,12 @@ export function DetallePedidoCierre({ pedido, receptorPorDefecto, emision, onClo
       refrescar();
       toast({ title: `Boleta N° ${r.data.folio} emitida`, description: emision.ambiente === 'pruebas' ? 'Ambiente de pruebas: no tiene validez tributaria.' : undefined });
     },
+    onError: error,
+  });
+
+  const compartirMutation = useMutation({
+    mutationFn: () => compartirDocumento({ accion: 'agregar', pedido: pedido!.id, tipo: Number(compartida.tipo), folio: Number(compartida.folio) }),
+    onSuccess: () => { refrescar(); setCompartida((c) => ({ ...c, folio: '' })); toast({ title: 'Pedido agregado al documento' }); },
     onError: error,
   });
 
@@ -233,6 +240,11 @@ export function DetallePedidoCierre({ pedido, receptorPorDefecto, emision, onClo
                     {d.ambiente === 'pruebas' && <Etiqueta texto="Prueba" clase="bg-sky-500/15 text-sky-700 dark:text-sky-400" />}
                   </p>
                   <p className="text-xs text-muted-foreground">
+                    {(d.pedido !== pedido.id || d.pedidos_adicionales.length > 0) && (
+                      <span className="block text-foreground">
+                        Cubre los pedidos {[d.pedido, ...d.pedidos_adicionales].filter((x) => x !== null).map((x) => `#${x}`).join(', ')}
+                      </span>
+                    )}
                     Emitida el {formatFecha(d.fecha_emision)} · {formatCLP(d.total)} · {
                       d.origen === 'sii' ? 'del registro SII'
                         : d.origen === 'openfactura' ? `desde la app${d.usuario ? ` por ${d.usuario}` : ''}`
@@ -253,7 +265,15 @@ export function DetallePedidoCierre({ pedido, receptorPorDefecto, emision, onClo
                     </div>
                   )}
                 </div>
-                {!(['openfactura', 'sii_directo'].includes(d.origen) && d.ambiente === 'produccion') && (
+                {d.pedido !== pedido.id ? (
+                  <Button variant="ghost" size="icon" aria-label="Quitar este pedido del documento"
+                    onClick={() => confirm({
+                      title: 'Quitar pedido del documento',
+                      description: `El pedido #${pedido.id} deja de estar cubierto por ${d.tipo_nombre.toLowerCase()} N° ${d.folio}. El documento sigue en el pedido #${d.pedido}.`,
+                      destructive: true,
+                      onConfirm: () => compartirDocumento({ accion: 'quitar', pedido: pedido.id, documento: d.id }).then(refrescar).catch(error),
+                    })}><Trash2 className="h-4 w-4 text-destructive" /></Button>
+                ) : !(['openfactura', 'sii_directo'].includes(d.origen) && d.ambiente === 'produccion') && (
                 <Button variant="ghost" size="icon" aria-label={d.origen === 'sii' ? 'Desasociar' : 'Borrar documento'}
                   onClick={() => confirm({
                     title: d.origen === 'sii' ? 'Desasociar documento' : 'Borrar documento',
@@ -295,6 +315,21 @@ export function DetallePedidoCierre({ pedido, receptorPorDefecto, emision, onClo
                   <ReceiptText className="h-4 w-4 mr-1" />
                   {emitirMutation.isPending ? 'Emitiendo...' : `Emitir boleta electrónica por ${formatCLP(pedido.total)}`}
                 </Button>
+              </div>
+            )}
+            {!pedido.documentos.some((d) => [33, 34, 39, 41].includes(d.tipo)) && (
+              <div className="rounded-md border border-dashed p-3 space-y-2">
+                <p className="text-xs text-muted-foreground">¿Este pedido va en una boleta o factura que ya se registró en otro pedido? Indica su folio y quedará cubierto por ella.</p>
+                <div className="flex gap-2">
+                  <Select value={compartida.tipo} onValueChange={(v) => setCompartida({ ...compartida, tipo: v })}>
+                    <SelectTrigger className="w-44" aria-label="Tipo del documento existente"><SelectValue /></SelectTrigger>
+                    <SelectContent>{TIPOS_DOCUMENTO.filter((t) => [33, 34, 39, 41].includes(t.value)).map((t) => <SelectItem key={t.value} value={String(t.value)}>{t.label}</SelectItem>)}</SelectContent>
+                  </Select>
+                  <DecimalInput decimales={false} placeholder="Folio" aria-label="Folio del documento existente" value={compartida.folio}
+                    onValueChange={(v) => setCompartida({ ...compartida, folio: v })} />
+                  <Button size="sm" variant="secondary" disabled={!compartida.folio || compartirMutation.isPending}
+                    onClick={() => compartirMutation.mutate()}>Asociar</Button>
+                </div>
               </div>
             )}
             <div className="rounded-md border border-dashed p-3 space-y-3">

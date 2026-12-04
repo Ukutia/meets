@@ -1,3 +1,4 @@
+from decimal import Decimal
 from django.db import models
 from django.contrib.auth.models import User
 from django.utils import timezone
@@ -999,6 +1000,8 @@ class DocumentoTributario(models.Model):
     track_id = models.CharField(max_length=30, blank=True, default='')
     pdf = models.FileField(upload_to="dte/", blank=True, null=True)
     importacion = models.ForeignKey(ImportacionSII, on_delete=models.SET_NULL, null=True, blank=True, related_name="documentos")
+    # Una boleta puede cubrir varios pedidos: 'pedido' es el principal y estos los demás.
+    pedidos_adicionales = models.ManyToManyField(Pedido, blank=True, related_name="documentos_compartidos")
     comentario = models.TextField(blank=True, default='')
     usuario = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
     creado = models.DateTimeField(auto_now_add=True)
@@ -1013,6 +1016,14 @@ class DocumentoTributario(models.Model):
     @property
     def es_nota_credito(self):
         return self.tipo == 61
+
+    def pedidos_cubiertos(self):
+        """Pedido principal y adicionales que cubre el documento."""
+        adicionales = list(self.pedidos_adicionales.all()) if self.pk else []
+        return ([self.pedido] if self.pedido else []) + adicionales
+
+    def total_pedidos(self):
+        return sum((p.total for p in self.pedidos_cubiertos()), Decimal('0'))
 
 
 class HistorialConciliacion(models.Model):

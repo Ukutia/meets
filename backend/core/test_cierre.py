@@ -6,7 +6,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.urls import reverse
 
 from .contabilidad import resumen_mensual
-from .models import (AsignacionMovimiento, Cobro, ConfiguracionContable, DocumentoTributario, Factura,
+from .models import (AsignacionMovimiento, ImportacionSII, Cobro, ConfiguracionContable, DocumentoTributario, Factura,
                      MovimientoBancario, Pedido, Periodo)
 from .test_finanzas import BaseFinanzas
 
@@ -408,6 +408,80 @@ class CruceFolioTests(CierreBase):
         self.assertEqual([(d["folio"], d["registro"]) for d in res["diferencias"]], [(10, f"pedido {self.pedido.id}")])
         self.assertEqual([d["folio"] for d in res["faltan_en_sistema"]], [11])
         self.assertEqual([d["folio"] for d in res["faltan_en_sii"]], [12])
+
+
+class DeshacerImportacionTests(BaseFinanzas):
+    def subir(self, folio):
+        archivo = csv(COMPRAS_ENC, [1, 33, "Del Giro", "77.777.777-7", "Frigorífico", folio, "01/10/2026", 0, 1000,
+                                    190, 0, 1190, "", "", ""])
+        r = self.client.post(reverse("cierre_sii"), {"archivo": archivo, "estado_registro": "registrado"})
+        self.assertEqual(r.status_code, 201, r.content)
+        return r.json()["id"]
+
+    def test_deshacer_importacion_equivocada_y_volver_a_subir(self):
+        imp = self.subir(4001)
+        self.assertEqual(DocumentoTributario.objects.filter(importacion_id=imp).count(), 1)
+        r = self.client.delete(reverse("cierre_sii_detalle", args=[imp]))
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertFalse(DocumentoTributario.objects.filter(folio=4001).exists())
+        self.assertFalse(ImportacionSII.objects.filter(pk=imp).exists())
+        self.assertEqual(self.client.delete(reverse("cierre_sii_detalle", args=[imp])).status_code, 404)
+        self.subir(4001)  # Se puede volver a subir el archivo correcto.
+        self.assertTrue(DocumentoTributario.objects.filter(folio=4001).exists())
+
+    def test_no_deshace_si_el_documento_tiene_cambios_posteriores(self):
+        imp = self.subir(4002)
+        doc = DocumentoTributario.objects.get(folio=4002)
+        r = self.client.patch(reverse("cierre_documento", args=[doc.id]), {"comentario": "revisado"}, format="json")
+        self.assertEqual(r.status_code, 200, r.content)
+        r = self.client.delete(reverse("cierre_sii_detalle", args=[imp]))
+        self.assertEqual(r.status_code, 400, r.content)
+        self.assertTrue(DocumentoTributario.objects.filter(folio=4002).exists())
+        self.assertTrue(ImportacionSII.objects.filter(pk=imp).exists())
+
+
+class BoletaVariosPedidosTests(CierreBase):
+    def estado(self, pedido_id):
+        return next(p for p in self.ventas()["pedidos"] if p["id"] == pedido_id)
+
+    def compartir(self, **data):
+        return self.client.post(reverse("cierre_documento_compartir"), data, format="json")
+
+    def test_una_boleta_cubre_dos_pedidos(self):
+        from .conciliacion import ventas_declaradas
+        otro = self.crear_pedido().json()["id"]
+        r = self.client.post(reverse("cierre_documentos"), {"pedido": self.pedido.id, "tipo": 39, "folio": 50,
+                             "fecha_emision": self.fecha.isoformat(), "total": "48000"}, format="json")
+        self.assertEqual(r.status_code, 201, r.content)
+        doc_id = r.json()["id"]
+        self.assertEqual(self.estado(self.pedido.id)["estado_tributario"], "por_revisar")
+
+        r = self.compartir(accion="agregar", pedido=otro, tipo=39, folio=50)
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()["pedidos_adicionales"], [otro])
+        self.assertEqual(self.estado(self.pedido.id)["estado_tributario"], "emitido")
+        self.assertEqual(self.estado(otro)["estado_tributario"], "emitido")
+        self.assertEqual([d["id"] for d in self.estado(otro)["documentos"]], [doc_id])
+        self.assertEqual(self.compartir(accion="agregar", pedido=otro, tipo=39, folio=50).status_code, 400)
+
+        # Declarados ambos, la boleta suma una sola vez en el F29.
+        r = self.client.post(reverse("cierre_declaracion"), {"mes": self.mes, "pedidos": [self.pedido.id, otro]}, format="json")
+        self.assertEqual(r.status_code, 200, r.content)
+        lineas, sin_documento, _ = ventas_declaradas(self.mes)
+        self.assertEqual((len(lineas), sin_documento), (1, []))
+
+        r = self.compartir(accion="quitar", pedido=otro, documento=doc_id)
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(self.estado(otro)["estado_tributario"], "pendiente")
+
+    def test_no_comparte_si_el_pedido_ya_tiene_su_boleta(self):
+        otro = self.crear_pedido().json()["id"]
+        for pedido, folio in ((self.pedido.id, 60), (otro, 61)):
+            r = self.client.post(reverse("cierre_documentos"), {"pedido": pedido, "tipo": 39, "folio": folio,
+                                 "fecha_emision": self.fecha.isoformat(), "total": "24000"}, format="json")
+            self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual(self.compartir(accion="agregar", pedido=otro, tipo=39, folio=60).status_code, 400)
+        self.assertEqual(self.compartir(accion="agregar", pedido=otro, tipo=39, folio=999).status_code, 400)
 
 
 class AnticipoCarneTests(BaseFinanzas):

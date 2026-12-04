@@ -1,13 +1,14 @@
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, CheckCircle2, Cloud, FileUp, Info, RefreshCw } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Cloud, FileUp, Info, RefreshCw, Undo2 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useToast } from '@/hooks/use-toast';
-import { actualizarDocumento, getConexionSII, getImportacionesSII, importarArchivoSII, probarConexionSII, sincronizarRCV } from '@/services/api';
+import { actualizarDocumento, deshacerImportacionSII, getConexionSII, getImportacionesSII, importarArchivoSII, probarConexionSII, sincronizarRCV } from '@/services/api';
+import { useConfirm } from '@/components/shared/ConfirmDialog';
 import { formatCLP, formatFecha } from '@/lib/utils';
 import { EmisionSII } from './EmisionSII';
 import { TIPOS_DOCUMENTO, type DocumentoCierre, type PedidoCierre } from '@/lib/cierre';
@@ -21,6 +22,15 @@ const nombreTipo = (t: number) => TIPOS_DOCUMENTO.find((x) => x.value === t)?.la
 
 export function DocumentosSII({ mes, pedidos, sinPedido }: { mes: string; pedidos: PedidoCierre[]; sinPedido: DocumentoCierre[] }) {
   const queryClient = useQueryClient();
+  const { confirm, dialog } = useConfirm();
+  const deshacer = useMutation({
+    mutationFn: (id: number) => deshacerImportacionSII(id),
+    onSuccess: (r) => {
+      ['importaciones-sii', 'cierre-ventas', 'conciliacion', 'contabilidad', 'proveedores'].forEach((k) => queryClient.invalidateQueries({ queryKey: [k] }));
+      toast({ title: 'Importación deshecha', description: `Se quitaron ${r.data.documentos_eliminados} documento(s).` });
+    },
+    onError: (e: { response?: { data?: { error?: string } } }) => toast({ title: 'No se pudo deshacer', description: e?.response?.data?.error, variant: 'destructive' }),
+  });
   const { toast } = useToast();
   const archivo = useRef<HTMLInputElement>(null);
   const [ultima, setUltima] = useState<Importacion | null>(null);
@@ -144,13 +154,14 @@ export function DocumentosSII({ mes, pedidos, sinPedido }: { mes: string; pedido
         </CardContent>
       </Card>
 
+      {dialog}
       {importaciones.length > 0 && (
         <Card>
           <CardHeader><CardTitle className="text-base">Archivos subidos</CardTitle></CardHeader>
           <CardContent>
             <Table>
               <TableHeader><TableRow>
-                <TableHead>Archivo</TableHead><TableHead>Tipo</TableHead><TableHead>Mes</TableHead><TableHead className="text-right">Filas</TableHead><TableHead>Subido</TableHead>
+                <TableHead>Archivo</TableHead><TableHead>Tipo</TableHead><TableHead>Mes</TableHead><TableHead className="text-right">Filas</TableHead><TableHead>Subido</TableHead><TableHead className="w-10" />
               </TableRow></TableHeader>
               <TableBody>
                 {importaciones.map((i) => (
@@ -160,6 +171,17 @@ export function DocumentosSII({ mes, pedidos, sinPedido }: { mes: string; pedido
                     <TableCell className="text-sm">{i.mes}</TableCell>
                     <TableCell className="text-right tabular-nums">{i.filas}</TableCell>
                     <TableCell className="text-xs text-muted-foreground">{formatFecha(i.subida)}{i.usuario && ` · ${i.usuario}`}</TableCell>
+                    <TableCell onClick={(e) => e.stopPropagation()}>
+                      <Button variant="ghost" size="icon" aria-label="Deshacer importación" title="Deshacer esta importación"
+                        disabled={deshacer.isPending}
+                        onClick={() => confirm({
+                          title: 'Deshacer importación',
+                          description: `Se quitan los documentos que creó "${i.nombre_archivo}". Si alguno ya tiene vínculos o revisiones, no se deshace.`,
+                          destructive: true,
+                          confirmLabel: 'Deshacer',
+                          onConfirm: () => deshacer.mutateAsync(i.id),
+                        })}><Undo2 className="h-4 w-4" /></Button>
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>

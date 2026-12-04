@@ -13,7 +13,7 @@ export interface CobroCierre {
 }
 
 export interface DocumentoCierre {
-  id: number; tipo: number; tipo_nombre: string; folio: number; fecha_emision: string; pedido: number | null;
+  id: number; tipo: number; tipo_nombre: string; folio: number; fecha_emision: string; pedido: number | null; pedidos_adicionales: number[];
   rut_receptor: string; razon_social: string; exento: Num; neto: Num; iva: Num; total: Num;
   origen: 'manual' | 'sii' | 'openfactura'; ambiente: 'produccion' | 'pruebas'; estado_sii: string;
   pdf: string | null; comentario: string; usuario: string | null; creado: string;

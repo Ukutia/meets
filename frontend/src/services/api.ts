@@ -382,7 +382,11 @@ export const getDocumentos = (params?: { mes?: string; sin_pedido?: string }) =>
 export const crearDocumento = (data: Record<string, unknown>) => api.post('/cierre/documentos/', data);
 export const actualizarDocumento = (id: number, data: Record<string, unknown>) => api.patch(`/cierre/documentos/${id}/`, data);
 export const eliminarDocumento = (id: number) => api.delete(`/cierre/documentos/${id}/`);
+// Boleta que cubre varios pedidos: agregar este pedido a un documento existente (tipo + folio) o quitarlo.
+export const compartirDocumento = (data: { accion: 'agregar'; pedido: number; tipo: number; folio: number } | { accion: 'quitar'; pedido: number; documento: number }) =>
+  api.post('/cierre/documentos/compartir/', data);
 export const getImportacionesSII = () => api.get('/cierre/sii/');
+export const deshacerImportacionSII = (id: number) => api.delete(`/cierre/sii/${id}/`);
 // Emisión de la boleta: espera la respuesta del SII, por eso el timeout largo.
 export const emitirBoleta = (pedidoId: number) =>
   api.post(`/cierre/pedidos/${pedidoId}/emitir-boleta/`, undefined, { timeout: 120_000 });

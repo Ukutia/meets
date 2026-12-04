@@ -31,6 +31,7 @@ def instantanea(doc):
     datos.update({c: str(Decimal(getattr(doc, c)).quantize(Decimal('.01'))) for c in
                   ('neto', 'iva', 'total', 'exento', 'anticipo', 'otros_impuestos', 'iva_no_recuperable', 'iva_uso_comun')})
     datos.update({c: getattr(doc, c + '_id') for c in VINCULOS})
+    datos['pedidos_adicionales'] = sorted(p.pk for p in doc.pedidos_adicionales.all()) if doc.pk else []
     campo, obj = registro(doc)
     datos['registro_fecha_comercial'] = fecha_comercial(obj) if obj else None
     datos['registro_fecha_entrega'] = obj.fecha_entrega if campo == 'pedido' else None
@@ -61,7 +62,9 @@ def diferencias(doc):
     resultado = {'monto': None, 'dias': None, 'periodo': False, 'motivos': []}
     if obj:
         fecha = fecha_comercial(obj)
-        resultado.update(monto=doc.total - obj.total, dias=(doc.fecha_emision - fecha).days,
+        # Una boleta con varios pedidos se compara con la suma de todos ellos.
+        total_registro = doc.total_pedidos() if isinstance(obj, Pedido) else obj.total
+        resultado.update(monto=doc.total - total_registro, dias=(doc.fecha_emision - fecha).days,
                          periodo=doc.fecha_emision.strftime('%Y-%m') != fecha.strftime('%Y-%m'))
         if abs(resultado['monto']) > TOLERANCIA:
             resultado['motivos'].append('Total distinto')
@@ -178,6 +181,8 @@ def vincular(doc_id, data, usuario):
         campo = data['registro_tipo']
         for c in VINCULOS:
             setattr(doc, c, None)
+        if not campo:
+            doc.pedidos_adicionales.clear()
         if campo:
             modelos = {'pedido': Pedido, 'factura': Factura, 'gasto': Gasto, 'nota_compra': NotaCredito}
             if campo not in modelos or (campo == 'pedido') != (doc.operacion == 'ventas'):
@@ -189,9 +194,10 @@ def vincular(doc_id, data, usuario):
             obj = modelos[campo].objects.select_for_update().filter(pk=data.get('registro_id')).first()
             if not obj or (campo == 'pedido' and obj.estado == 'Anulado'):
                 raise ValueError('Registro interno no encontrado o anulado')
-            if doc.tipo in (33, 34, 39, 41, 46) and DocumentoTributario.objects.filter(
-                    **{campo: obj}, operacion=doc.operacion, ambiente=doc.ambiente,
-                    tipo__in=(33, 34, 39, 41, 46)).exclude(pk=doc.pk).exists():
+            otros = DocumentoTributario.objects.filter(operacion=doc.operacion, ambiente=doc.ambiente,
+                                                       tipo__in=(33, 34, 39, 41, 46)).exclude(pk=doc.pk)
+            if doc.tipo in (33, 34, 39, 41, 46) and (otros.filter(**{campo: obj}).exists() or (
+                    campo == 'pedido' and otros.filter(pedidos_adicionales=obj).exists())):
                 raise ValueError('El registro ya tiene un documento de venta/compra; revisa antes de duplicar el respaldo')
             setattr(doc, campo, obj)
     for campo in ('credito_validado', 'anticipo_validado'):
@@ -243,14 +249,16 @@ def ventas_declaradas(mes):
     iva_rate = factor_iva()
     pedidos = (Pedido.objects.exclude(estado='Anulado')
                .filter(mes_declaracion=date.fromisoformat(mes + '-01'), declarado=True)
-               .prefetch_related('documentos'))
-    lineas, sin_documento, ids = [], [], set()
+               .prefetch_related('documentos', 'documentos_compartidos'))
+    lineas, sin_documento, ids, vistos = [], [], set(), set()
     for p in pedidos:
         ids.add(p.pk)
-        docs = [d for d in p.documentos.all() if d.ambiente == 'produccion' and d.operacion == 'ventas'
-                and d.tipo in (33, 34, 39, 41, 56, 61)]
+        docs = [d for d in [*p.documentos.all(), *p.documentos_compartidos.all()]
+                if d.ambiente == 'produccion' and d.operacion == 'ventas' and d.tipo in (33, 34, 39, 41, 56, 61)]
         if docs:
-            lineas += [SimpleNamespace(tipo=d.tipo, iva=d.iva, neto=d.neto + d.exento) for d in docs]
+            # Una boleta de varios pedidos se cuenta una sola vez.
+            lineas += [SimpleNamespace(tipo=d.tipo, iva=d.iva, neto=d.neto + d.exento) for d in docs if d.pk not in vistos]
+            vistos.update(d.pk for d in docs)
         else:
             neto = pesos(p.total / iva_rate)
             lineas.append(SimpleNamespace(tipo=33 if p.tipo_recibo == 'Factura' else 39, iva=p.total - neto, neto=neto))
@@ -408,21 +416,22 @@ def resumen_mes(mes, periodo=None):
         if periodo.fecha_fin:
             fin = min(fin, datetime.combine(periodo.fecha_fin + timedelta(days=1), datetime.min.time(), tzinfo=ZONA))
     pedidos = list(Pedido.objects.exclude(estado='Anulado').filter(fecha__gte=inicio, fecha__lt=fin)
-        .select_related('cliente').prefetch_related('documentos'))
+        .select_related('cliente').prefetch_related('documentos', 'documentos_compartidos'))
     sin_documento, fechas_pendientes, historicos = [], [], []
     for p in pedidos:
         fecha = fecha_comercial(p)
         if config.inicio_actividades and fecha < config.inicio_actividades:
             historicos.append(p.pk)
             continue
-        if not any(d.ambiente == 'produccion' and d.operacion == 'ventas' and d.tipo in (33, 34, 39, 41) for d in p.documentos.all()):
+        if not any(d.ambiente == 'produccion' and d.operacion == 'ventas' and d.tipo in (33, 34, 39, 41)
+                   for d in [*p.documentos.all(), *p.documentos_compartidos.all()]):
             sin_documento.append({'id': p.pk, 'cliente': p.cliente.nombre, 'total': p.total,
                                   'fecha_comercial': fecha_comercial(p), 'fecha_entrega': p.fecha_entrega,
                                   'entrega_confirmada': p.fecha_entrega is not None})
     # Entregas anteriores documentadas más tarde siguen siendo pendientes en el mes de entrega.
     tardios = []
     for p in pedidos:
-        posteriores = [d for d in p.documentos.all() if d.operacion == 'ventas' and d.ambiente == 'produccion'
+        posteriores = [d for d in [*p.documentos.all(), *p.documentos_compartidos.all()] if d.operacion == 'ventas' and d.ambiente == 'produccion'
                        and d.tipo in (33, 34, 39, 41) and d.fecha_emision.strftime('%Y-%m') > mes]
         if posteriores:
             tardios.append(p.pk)
