@@ -67,6 +67,7 @@ interface EditLinea {
   cantidad_kilos: number;
   cantidad_unidades: number;
   costo_por_kilo: number;
+  costo_original: number;
   estado_edicion: EstadoEdicionLinea;
   unidades_consumidas: number;
   pedidos_consumidores: number[];
@@ -280,6 +281,7 @@ export default function Facturas() {
       cantidad_kilos: Number(d.cantidad_kilos) || 0,
       cantidad_unidades: Number(d.cantidad_unidades) || 0,
       costo_por_kilo: Number(d.costo_por_kilo) || 0,
+      costo_original: Number(d.costo_por_kilo) || 0,
       estado_edicion: (d.estado_edicion || 'libre') as EstadoEdicionLinea,
       unidades_consumidas: Number(d.unidades_consumidas) || 0,
       pedidos_consumidores: d.pedidos_consumidores || [],
@@ -298,6 +300,10 @@ export default function Facturas() {
   const editTieneError = editDetalles.some(
     l => l.estado_edicion === 'parcial' && l.cantidad_unidades < l.unidades_consumidas
   );
+  // Pedidos cuyo costo/margen se recalculará al cambiar el costo de un lote con ventas.
+  const pedidosARecalcular = Array.from(new Set(editDetalles
+    .filter(l => l.costo_por_kilo !== l.costo_original)
+    .flatMap(l => l.pedidos_consumidores))).sort((a, b) => a - b);
   // Advertencia (no bloqueo) si ya hay un pago y el total cambia.
   const totalOriginal = Number(editFactura?.total ?? 0);
   const totalCambia = Math.round(editTotal) !== Math.round(totalOriginal);
@@ -319,13 +325,19 @@ export default function Facturas() {
           costo_por_kilo: l.costo_por_kilo,
         })),
       }),
-    onSuccess: () => {
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ['facturas'] });
       queryClient.invalidateQueries({ queryKey: ['stock'] });
       queryClient.invalidateQueries({ queryKey: ['margen-productos'] });
       queryClient.invalidateQueries({ queryKey: ['pedidos'] });
       queryClient.invalidateQueries({ queryKey: ['auditoria-pre-reservas'] });
-      toast({ title: 'Éxito', description: 'Factura actualizada.' });
+      const recalculados: number[] = data?.pedidos_recalculados || [];
+      toast({
+        title: 'Éxito',
+        description: recalculados.length
+          ? `Factura actualizada. Margen recalculado en pedido(s) ${recalculados.map(id => `#${id}`).join(', ')}.`
+          : 'Factura actualizada.',
+      });
       setEditFactura(null);
       setSelectedFactura(null);
     },
@@ -966,8 +978,9 @@ export default function Facturas() {
               <Pencil className="h-6 w-6 text-primary" /> Editar Factura #{editFactura?.numero_factura}
             </DialogTitle>
             <DialogDescription>
-              Los cambios de cantidad/costo están limitados según cuánto stock de cada línea ya se vendió.
-              Los márgenes de ventas pasadas no se recalculan.
+              Las unidades están limitadas según cuánto stock de cada línea ya se vendió.
+              Si corriges el costo de una línea con ventas, se recalcula el costo y el margen de esos pedidos
+              (el precio de venta no cambia).
             </DialogDescription>
           </DialogHeader>
 
@@ -1026,7 +1039,6 @@ export default function Facturas() {
                               <Input
                                 type="number"
                                 className="text-right h-8"
-                                disabled={bloqueada}
                                 value={l.cantidad_kilos}
                                 onChange={(e) => updateLinea(i, { cantidad_kilos: parseFloat(e.target.value) || 0 })}
                               />
@@ -1045,7 +1057,6 @@ export default function Facturas() {
                               <Input
                                 type="number"
                                 className="text-right h-8"
-                                disabled={bloqueada}
                                 value={l.costo_por_kilo}
                                 onChange={(e) => updateLinea(i, { costo_por_kilo: parseFloat(e.target.value) || 0 })}
                               />
@@ -1057,6 +1068,7 @@ export default function Facturas() {
                                   title={l.pedidos_consumidores.length ? `Vendida en pedido(s): ${l.pedidos_consumidores.join(', ')}` : 'Stock totalmente consumido'}
                                 >
                                   <Badge variant="destructive" className="gap-1"><Lock className="h-3 w-3" /> Vendida</Badge>
+                                  <p className="text-[10px] text-muted-foreground leading-tight">Unidades fijas; kilos y costo editables</p>
                                   <p className="text-[10px] text-muted-foreground leading-tight">
                                     {l.pedidos_consumidores.length
                                       ? `Pedido(s): ${l.pedidos_consumidores.join(', ')}`
@@ -1083,6 +1095,17 @@ export default function Facturas() {
                   </table>
                 </div>
               </div>
+
+              {/* Aviso de márgenes que se recalcularán */}
+              {pedidosARecalcular.length > 0 && (
+                <div className="flex items-start gap-2 rounded-lg border border-sky-500/40 bg-sky-500/10 p-3 text-sm text-sky-800">
+                  <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
+                  <span>
+                    Al guardar se recalculará el costo y el margen de {pedidosARecalcular.length === 1 ? 'el pedido' : 'los pedidos'}{' '}
+                    {pedidosARecalcular.map(id => `#${id}`).join(', ')}.
+                  </span>
+                </div>
+              )}
 
               {/* Advertencia de pago desincronizado */}
               {advertirPago && (

@@ -5,7 +5,7 @@ from .models import Producto, Pedido, FacturaDetallePedido, Vendedor, DetallePed
 from .serializers import RegistroPreReservaSerializer, MovimientoCongeladoSerializer, NotaCreditoSerializer, MyTokenObtainPairSerializer, ProductoSerializer, PedidoSerializer,ProveedorSerializer, ClienteSerializer, FacturaSerializer, PagoFacturaSerializer, VendedorSerializer, HistorialPrecioProductoSerializer, AjusteInventarioSerializer
 from .contabilidad import mermas_valorizadas, resumen_mensual, resumen_anual
 from .models import ConfiguracionContable, DetalleConteo
-from .utils import estado_consumo_detalle, consumir_fifo, costo_por_kilo_ponderado, descontar_kilos_fifo, restituir_kilos_fifo, restituir_unidades_fifo, revertir_stock_detalle, agregar_exceso_fifo, unidades_en_stock, vincular_lotes, actualizar_estado_pre_reserva, asignar_pre_reservas, mover_stock_congelado, registrar_pre_reserva, descontar_de_bodega, devolver_a_bodega, cambiar_bodega_pedido, unidades_vendibles, validar_sin_asignar
+from .utils import estado_consumo_detalle, consumir_fifo, costo_por_kilo_ponderado, recalcular_costo_ventas, descontar_kilos_fifo, restituir_kilos_fifo, restituir_unidades_fifo, revertir_stock_detalle, agregar_exceso_fifo, unidades_en_stock, vincular_lotes, actualizar_estado_pre_reserva, asignar_pre_reservas, mover_stock_congelado, registrar_pre_reserva, descontar_de_bodega, devolver_a_bodega, cambiar_bodega_pedido, unidades_vendibles, validar_sin_asignar
 from rest_framework.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Exists
@@ -724,8 +724,12 @@ class UpdateFacturaEntrada(APIView):
       - línea no consumida  -> edición libre de cantidad y costo.
       - línea parcialmente consumida -> costo libre; la cantidad no puede bajar
         de lo ya vendido; el stock restante se ajusta a la diferencia.
-      - línea totalmente consumida -> bloqueada para cantidad/costo (se ignora
-        cualquier cambio enviado para esa línea).
+      - línea totalmente consumida -> unidades fijas; kilos y costo se pueden
+        corregir (no hay stock vivo que reconciliar).
+
+    Si cambia el costo/kg de una línea con ventas, se recalcula el costo y el
+    margen de las líneas de pedido que consumieron ese lote (el precio de venta
+    no se toca). La respuesta trae ``pedidos_recalculados``.
 
     Sólo se editan líneas existentes (identificadas por ``id`` o, en su defecto,
     por ``producto``). Cambiar el producto de una línea o agregar/quitar líneas
@@ -793,6 +797,7 @@ class UpdateFacturaEntrada(APIView):
                     detalles_put = json.loads(detalles_put)
 
                 productos_tocados = set()
+                pedidos_recalculados = set()
                 for item in detalles_put:
                     detalle_id = item.get('id')
                     if detalle_id is not None:
@@ -810,13 +815,29 @@ class UpdateFacturaEntrada(APIView):
                         factura=detalle.factura_id, producto=detalle.producto_id, congelado=True
                     ).aggregate(t=Sum('cantidad_unidades'))['t'] or 0
 
-                    # Línea totalmente consumida: no se toca cantidad ni costo.
-                    if estado == 'bloqueada':
-                        continue
-
                     nuevos_kilos = Decimal(str(item.get('cantidad_kilos', detalle.cantidad_kilos)))
                     nuevas_unidades = int(item.get('cantidad_unidades', detalle.cantidad_unidades))
                     nuevo_costo = Decimal(str(item.get('costo_por_kilo', detalle.costo_por_kilo)))
+                    if nuevos_kilos < 0 or nuevo_costo < 0:
+                        raise ValidationError(f"Kilos y costo de '{detalle.producto.nombre}' no pueden ser negativos.")
+                    costo_cambio = nuevo_costo != detalle.costo_por_kilo
+
+                    # Línea totalmente consumida: no queda stock vivo que
+                    # reconciliar, así que solo se corrigen kilos y costo de la
+                    # compra (las unidades ya salieron y no cambian).
+                    if estado == 'bloqueada':
+                        if nuevas_unidades != int(detalle.cantidad_unidades or 0):
+                            raise ValidationError(
+                                f"El producto '{detalle.producto.nombre}' ya se vendió completo; "
+                                f"sus unidades no se pueden cambiar (solo kilos y costo)."
+                            )
+                        detalle.cantidad_kilos = nuevos_kilos
+                        detalle.costo_por_kilo = nuevo_costo
+                        detalle.costo_total = nuevos_kilos * nuevo_costo
+                        detalle.save()
+                        if costo_cambio:
+                            pedidos_recalculados.update(recalcular_costo_ventas(detalle))
+                        continue
 
                     # Parcialmente consumida: la cantidad no puede bajar de lo vendido.
                     if estado == 'parcial' and nuevas_unidades < consumidas:
@@ -846,6 +867,9 @@ class UpdateFacturaEntrada(APIView):
                         nuevas_unidades, nuevo_costo
                     )
                     productos_tocados.add(detalle.producto)
+                    # Lo ya vendido de una línea parcial también toma el costo corregido.
+                    if costo_cambio and consumidas > 0:
+                        pedidos_recalculados.update(recalcular_costo_ventas(detalle))
 
                 # Recalcular totales igual que en creación (subtotal + IVA +
                 # anticipo de la carne si lo trae), solo si se tocaron líneas o
@@ -871,7 +895,9 @@ class UpdateFacturaEntrada(APIView):
                                          f"Factura {factura.numero_factura} editada", request.user)
 
             factura.refresh_from_db()
-            return Response(FacturaSerializer(factura).data, status=status.HTTP_200_OK)
+            respuesta = FacturaSerializer(factura).data
+            respuesta['pedidos_recalculados'] = sorted(pedidos_recalculados)
+            return Response(respuesta, status=status.HTTP_200_OK)
 
         except Factura.DoesNotExist:
             return Response({'error': 'Factura no encontrada'}, status=status.HTTP_404_NOT_FOUND)

@@ -6,7 +6,7 @@ from django.urls import reverse
 from rest_framework.test import APIClient
 
 from .cartola import normalizar_filas, parse_fecha, parse_monto
-from .models import (Cliente, DetallePedido, MovimientoBancario, Pedido, Producto, Proveedor,
+from .models import (Cliente, DetallePedido, Factura, MovimientoBancario, Pedido, Producto, Proveedor,
                      Vendedor)
 
 
@@ -196,3 +196,61 @@ class CartolaTests(BaseFinanzas):
         r = self.client.post(reverse("movimiento_asignar", args=[abono.id]),
                              {"pedido": pid, "monto": 1000}, format="json")
         self.assertEqual(r.status_code, 400)
+
+
+class EditarFacturaVendidaTests(BaseFinanzas):
+    """Corregir el costo de un lote ya vendido recalcula el margen de sus ventas."""
+
+    def editar(self, **linea):
+        detalle = {"producto": self.producto.id, "cantidad_kilos": 20, "cantidad_unidades": 10,
+                   "costo_por_kilo": 8000, **linea}
+        return self.client.put(reverse("actualizar_factura", args=["100"]), {"detalles": [detalle]},
+                               format="json")
+
+    def vender(self, unidades):
+        r = self.crear_pedido(cantidad_unidades=unidades, cantidad_kilos=2 * unidades)
+        self.assertEqual(r.status_code, 201, r.content)
+        return DetallePedido.objects.get(id=r.json()["detalles"][0]["id"])
+
+    def test_linea_vendida_completa_recalcula_costo_y_margen(self):
+        linea = self.vender(10)
+        precio = linea.precio_venta
+        r = self.editar(costo_por_kilo=9000, cantidad_kilos="20.5")
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()["pedidos_recalculados"], [linea.pedido_id])
+        f = Factura.objects.get(pk="100")
+        self.assertEqual((f.subtotal, f.iva), (Decimal("184500.00"), Decimal("35055")))
+        linea.refresh_from_db()
+        self.assertEqual(linea.costo_por_kilo, Decimal("9000.00"))
+        self.assertEqual(linea.total_costo, Decimal("180000.00"))
+        self.assertEqual(linea.precio_venta, precio)
+        self.assertEqual(linea.margen, linea.total_venta - linea.total_costo)
+
+    def test_linea_vendida_no_cambia_unidades(self):
+        self.vender(10)
+        r = self.editar(cantidad_unidades=11, costo_por_kilo=9000)
+        self.assertEqual(r.status_code, 400, r.content)
+        self.assertEqual(Factura.objects.get(pk="100").detalles.get().costo_por_kilo, Decimal("8000"))
+
+    def test_linea_parcial_recalcula_lo_vendido(self):
+        linea = self.vender(4)
+        r = self.editar(costo_por_kilo=10000)
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()["pedidos_recalculados"], [linea.pedido_id])
+        linea.refresh_from_db()
+        self.assertEqual(linea.costo_por_kilo, Decimal("10000.00"))
+
+    def test_sin_cambio_de_costo_no_recalcula(self):
+        self.vender(10)
+        r = self.editar(cantidad_kilos="21")
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()["pedidos_recalculados"], [])
+
+    def test_pedido_anulado_no_se_recalcula(self):
+        linea = self.vender(4)
+        Pedido.objects.filter(id=linea.pedido_id).update(estado="Anulado")
+        r = self.editar(costo_por_kilo=10000)
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()["pedidos_recalculados"], [])
+        linea.refresh_from_db()
+        self.assertEqual(linea.costo_por_kilo, Decimal("8000.00"))

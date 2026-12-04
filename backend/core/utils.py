@@ -1,4 +1,4 @@
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.db.models import Sum
 from django.utils import timezone
@@ -490,6 +490,26 @@ def pedidos_consumidores_detalle(detalle):
         .values_list('detallepedido__pedido_id', flat=True)
         .distinct()
     )
+
+
+def recalcular_costo_ventas(detalle):
+    """Tras corregir el costo/kg de una línea de compra, recalcula el costo/kg
+    ponderado (y con él total_costo y margen, ver ``DetallePedido.save``) de las
+    líneas de venta que consumieron ese lote. El precio de venta no se toca: ya
+    se cobró. Devuelve los IDs de los pedidos afectados."""
+    lineas = DetallePedido.objects.filter(
+        producto=detalle.producto_id,
+        facturadetallepedido__factura=detalle.factura_id,
+    ).exclude(pedido__estado='Anulado').distinct()
+    pedidos = set()
+    for linea in lineas:
+        cpk = costo_por_kilo_ponderado(linea)
+        if cpk is None:
+            continue
+        linea.costo_por_kilo = cpk.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+        linea.save()
+        pedidos.add(linea.pedido_id)
+    return pedidos
 
 
 def unidades_en_stock(producto, congelado=False):
