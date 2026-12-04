@@ -474,6 +474,19 @@ class BoletaVariosPedidosTests(CierreBase):
         self.assertEqual(r.status_code, 200, r.content)
         self.assertEqual(self.estado(otro)["estado_tributario"], "pendiente")
 
+    def test_folio_existente_del_sii_no_se_duplica_y_se_asocia(self):
+        f = self.fecha.strftime("%d/%m/%Y")
+        archivo = csv(VENTAS_ENC, [1, 39, "Del Giro", "66.666.666-6", "", 33, f, f, 0, 840, 160, 1000])
+        self.assertEqual(self.client.post(reverse("cierre_sii"), {"archivo": archivo, "operacion": "ventas"}).status_code, 201)
+        r = self.client.post(reverse("cierre_documentos"), {"pedido": self.pedido.id, "tipo": 39, "folio": 33,
+                             "fecha_emision": self.fecha.isoformat(), "total": "24000"}, format="json")
+        self.assertEqual(r.status_code, 400, r.content)
+        self.assertIn("usa Asociar", r.json()["error"])
+        r = self.compartir(accion="agregar", pedido=self.pedido.id, tipo=39, folio=33)
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.json()["pedido"], self.pedido.id)
+        self.assertEqual(DocumentoTributario.objects.filter(tipo=39, folio=33).count(), 1)
+
     def test_no_comparte_si_el_pedido_ya_tiene_su_boleta(self):
         otro = self.crear_pedido().json()["id"]
         for pedido, folio in ((self.pedido.id, 60), (otro, 61)):

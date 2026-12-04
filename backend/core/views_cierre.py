@@ -544,6 +544,13 @@ def _datos_documento(data, actual=None):
     return datos
 
 
+def _describir_documento(d):
+    origen = {'sii': 'del registro SII', 'manual': 'ingresada a mano'}.get(d.origen, 'emitida desde la app')
+    monto = f"{d.total:,.0f}".replace(',', '.')
+    donde = f' en el pedido #{d.pedido_id}' if d.pedido_id else ' sin pedido'
+    return f"{origen}, del {d.fecha_emision:%d-%m-%Y} por ${monto},{donde}"
+
+
 class DocumentoListView(APIView):
     """GET ?mes=YYYY-MM&sin_pedido=1 / POST: registra un documento emitido."""
     permission_classes = [IsAuthenticated]
@@ -563,6 +570,14 @@ class DocumentoListView(APIView):
         except ValueError as e:
             return _error(str(e))
         pedido = datos.get('pedido')
+        # El folio de una boleta/factura es único para la empresa: si ya existe (p. ej. vino
+        # del RCV con otro RUT receptor) no se duplica; se asocia el pedido al existente.
+        if datos['tipo'] in TIPOS_VENTA:
+            existente = DocumentoTributario.objects.filter(operacion='ventas', ambiente='produccion',
+                                                          tipo=datos['tipo'], folio=datos['folio']).first()
+            if existente:
+                return _error(f"Ya existe {NOMBRE_TIPO[datos['tipo']].lower()} folio {datos['folio']} "
+                              f"({_describir_documento(existente)}). Si este pedido va en ese documento, usa Asociar.")
         if pedido and not datos.get('rut_receptor'):
             datos['rut_receptor'] = pedido.cliente.rut
             datos['razon_social'] = pedido.cliente.razon_social or pedido.cliente.nombre
@@ -668,12 +683,21 @@ class CompartirDocumentoView(APIView):
         if not docs:
             return _error(f'No hay {NOMBRE_TIPO.get(tipo, "documento").lower()} folio {folio} registrada; regístrala primero en su pedido')
         if len(docs) > 1:
-            return _error('Hay más de un documento con ese tipo y folio; revísalos antes de asociar')
+            return _error(f'Hay {len(docs)} documentos con ese tipo y folio: '
+                          + '; '.join(_describir_documento(d) for d in docs)
+                          + '. Borra el que está duplicado y vuelve a asociar.')
         doc = docs[0]
         if tipo not in TIPOS_VENTA:
             return _error('Solo una boleta o factura puede cubrir varios pedidos')
         if not doc.pedido_id:
-            return _error('El documento aún no tiene pedido principal; asócialo primero desde su pedido')
+            # Documento sin pedido (p. ej. del RCV): este pedido queda como principal.
+            from .conciliacion import vincular
+            try:
+                doc = vincular(doc.pk, {'registro_tipo': 'pedido', 'registro_id': pedido.pk,
+                                        'justificacion': 'Pedido asociado al documento existente por su folio'}, request.user)
+            except ValueError as e:
+                return _error(str(e))
+            return Response(_documento_json(doc))
         if doc.pedido_id == pedido.pk or doc.pedidos_adicionales.filter(pk=pedido.pk).exists():
             return _error('El pedido ya está en este documento')
         otros = DocumentoTributario.objects.filter(operacion='ventas', ambiente=doc.ambiente, tipo__in=TIPOS_VENTA).exclude(pk=doc.pk)
