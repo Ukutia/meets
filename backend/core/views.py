@@ -481,8 +481,14 @@ class PedidoDetailView(APIView):
                         cfg = parse_precio_linea(det)
                         lista = detalle_obj.precio_lista or detalle_obj.producto.precio_por_kilo
                         detalle_obj.modo_precio = cfg['modo']
-                        detalle_obj.precio_venta = precio_segun_modo(
-                            detalle_obj.producto, cfg, detalle_obj.costo_por_kilo, lista)
+                        if cfg['modo'] == 'costo' and not detalle_obj.costo_por_kilo \
+                                and detalle_obj.unidades_pendientes > 0:
+                            # Pre-reserva sin lotes todavía: conserva el precio hasta que
+                            # asignar_pre_reservas conozca el costo.
+                            pass
+                        else:
+                            detalle_obj.precio_venta = precio_segun_modo(
+                                detalle_obj.producto, cfg, detalle_obj.costo_por_kilo, lista)
                         detalle_obj.descuento_por_kilo = max(lista - detalle_obj.precio_venta, Decimal('0.00'))
                     elif detalle_obj.modo_precio == 'costo' and delta_unidades > 0:
                         # A costo sigue al costo ponderado si entraron lotes nuevos.

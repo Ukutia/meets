@@ -26,7 +26,8 @@ import { HistorialPreReserva } from '@/components/shared/AuditoriaPreReservaList
 import { getPedidos, updatePedido, cancelarPedido, cancelarProductoPedido, agregarProductoPedido, getProductos, subirFotosPedido, eliminarFotoPedido } from '@/services/api';
 import { LoadingSpinner } from '@/components/shared/LoadingSpinner';
 import { ErrorMessage } from '@/components/shared/ErrorMessage';
-import type { Pedido, Producto } from '@/types';
+import type { ModoPrecio, Pedido, Producto } from '@/types';
+import { MODOS_PRECIO, precioSegunModo, pisoSinPerdida } from '@/lib/precios';
 import { useToast } from '@/hooks/use-toast';
 import { 
   Select, 
@@ -71,7 +72,7 @@ export default function Pedidos() {
   const [modoSeleccion, setModoSeleccion] = useState(false);
   const [marcandoPagados, setMarcandoPagados] = useState(false);
   // Texto de los inputs del diálogo de edición (con coma), por id de línea.
-  const [textosEdicion, setTextosEdicion] = useState<Record<number, { kilos: string; unidades: string }>>({});
+  const [textosEdicion, setTextosEdicion] = useState<Record<number, { kilos: string; unidades: string; descuento: string; personalizado: string }>>({});
   const [nuevoProductoId, setNuevoProductoId] = useState('');
   const [nuevoProductoKilos, setNuevoProductoKilos] = useState('');
   const [nuevoProductoUnidades, setNuevoProductoUnidades] = useState('');
@@ -363,6 +364,8 @@ export default function Pedidos() {
     setTextosEdicion(Object.fromEntries(pedido.detalles.map(d => [d.id, {
       kilos: decimalATexto(d.cantidad_kilos),
       unidades: d.cantidad_unidades ? String(Math.trunc(Number(d.cantidad_unidades))) : '',
+      descuento: d.modo_precio === 'descuento' ? decimalATexto(d.descuento_por_kilo) : '',
+      personalizado: d.modo_precio === 'personalizado' ? decimalATexto(d.precio_venta) : '',
     }])));
     setBodegaEdicion(pedido.bodega ? String(pedido.bodega) : 'ninguna');
     setSelectedPedido(pedido);
@@ -402,6 +405,42 @@ export default function Pedidos() {
     });
     // Las líneas Canceladas ya no cuentan para el total: su stock/costo fue
     // revertido al inventario y solo se conservan como historial.
+    const nuevoTotal = nuevosDetalles
+      .filter(d => d.estado !== 'Cancelado')
+      .reduce((sum, d) => sum + (Number(d.total_venta) || 0), 0);
+    setSelectedPedido({ ...selectedPedido, detalles: nuevosDetalles, total: nuevoTotal });
+  };
+
+  // Cambia cómo se fija el precio de una línea (mismas opciones que al crear el pedido).
+  const handleCambiarPrecio = (
+    index: number,
+    cambios: { modo?: ModoPrecio; descuento?: string; personalizado?: string },
+  ) => {
+    if (!selectedPedido) return;
+    const actual = selectedPedido.detalles[index];
+    if (!actual || actual.estado === 'Cancelado') return;
+    const previo = textosEdicion[actual.id];
+    const modo = cambios.modo ?? actual.modo_precio ?? 'lista';
+    const descuento = cambios.descuento ?? previo?.descuento ?? '';
+    const personalizado = cambios.personalizado ?? previo?.personalizado ?? '';
+    setTextosEdicion(prev => ({ ...prev, [actual.id]: { ...prev[actual.id], descuento, personalizado } }));
+    const lista = Number(actual.precio_lista ?? actual.producto.precio_por_kilo) || 0;
+    const costoNeto = actual.costo_por_kilo != null ? Number(actual.costo_por_kilo) : null;
+    // Sin costo conocido (pre-reserva sin lotes) el precio no cambia al elegir "a costo".
+    const precio = modo === 'costo' && costoNeto == null
+      ? Number(actual.precio_venta)
+      : precioSegunModo(modo, lista, {
+          descuento: parseDecimal(descuento),
+          personalizado: parseDecimal(personalizado),
+          costoNeto,
+        });
+    const nuevosDetalles = selectedPedido.detalles.map((det, i) => i !== index ? det : {
+      ...det,
+      modo_precio: modo,
+      descuento_por_kilo: modo === 'descuento' ? parseDecimal(descuento) : Math.max(lista - precio, 0),
+      precio_venta: precio,
+      total_venta: Number(det.cantidad_kilos) * precio,
+    });
     const nuevoTotal = nuevosDetalles
       .filter(d => d.estado !== 'Cancelado')
       .reduce((sum, d) => sum + (Number(d.total_venta) || 0), 0);
@@ -905,6 +944,44 @@ export default function Pedidos() {
                     </div>
                   </div>
 
+                  {!cancelado && (
+                    <div className="space-y-2">
+                      <label className="text-[10px] font-black uppercase text-slate-400 ml-1">Precio</label>
+                      <Select
+                        value={det.modo_precio ?? 'lista'}
+                        onValueChange={(v) => handleCambiarPrecio(idx, { modo: v as ModoPrecio })}
+                      >
+                        <SelectTrigger className="h-10 bg-slate-50"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {MODOS_PRECIO.map((m) => <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                      {det.modo_precio === 'descuento' && (
+                        <DecimalInput
+                          value={textosEdicion[det.id]?.descuento ?? ''}
+                          onValueChange={(t) => handleCambiarPrecio(idx, { descuento: t })}
+                          placeholder="Descuento en $ por kilo"
+                          aria-label={`Descuento por kilo de ${det.producto.nombre}`}
+                        />
+                      )}
+                      {det.modo_precio === 'personalizado' && (
+                        <DecimalInput
+                          value={textosEdicion[det.id]?.personalizado ?? ''}
+                          onValueChange={(t) => handleCambiarPrecio(idx, { personalizado: t })}
+                          placeholder="Precio por kilo con IVA"
+                          aria-label={`Precio por kilo de ${det.producto.nombre}`}
+                        />
+                      )}
+                      {det.costo_por_kilo != null && Number(det.costo_por_kilo) > 0 && (
+                        <p className={cn('text-xs', Number(det.precio_venta) < pisoSinPerdida(Number(det.costo_por_kilo)) ? 'font-semibold text-destructive' : 'text-muted-foreground')}>
+                          {Number(det.precio_venta) < pisoSinPerdida(Number(det.costo_por_kilo))
+                            ? `Bajo costo (mínimo ${formatCLP(pisoSinPerdida(Number(det.costo_por_kilo)))}/kg)`
+                            : `Costo con IVA ${formatCLP(pisoSinPerdida(Number(det.costo_por_kilo)))}/kg`}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
                   <div className="pt-2 border-t border-dashed flex justify-between items-center">
                     <span className="text-xs font-bold text-slate-400">SUBTOTAL</span>
                     <span className="font-black text-blue-600">{formatCurrency(det.total_venta)}</span>
@@ -998,6 +1075,11 @@ export default function Pedidos() {
                 if (selectedPedido) {
                   let p = {...selectedPedido};
                   if (todosPesados && p.estado === 'Reservado') p.estado = 'Preparado';
+                  p.detalles = p.detalles.map(d => ({
+                    ...d,
+                    // El backend recalcula el precio con estos datos; en "personalizado" va el precio actual.
+                    precio_personalizado: d.modo_precio === 'personalizado' ? Number(d.precio_venta) : undefined,
+                  })) as typeof p.detalles;
                   mutation.mutate({ id: p.id, data: { ...p, bodega: bodegaEdicion === 'ninguna' ? null : Number(bodegaEdicion) } });
                 }
               }}
